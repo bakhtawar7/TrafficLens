@@ -42,6 +42,7 @@ TESTSET_REVIEW_CHECKLIST_CSV: Path = TESTSET_REVIEW_DIR / "REVIEW.csv"
 
 # Review artefacts proposed by dataset inspection, kept separate from the code mapping.
 CONFIGS_DIR: Path = PROJECT_ROOT / "configs"
+PIPELINE_MODELS_JSON: Path = CONFIGS_DIR / "pipeline_models.json"
 CLASS_MAPPING_JSON: Path = CONFIGS_DIR / "class_mapping.json"
 TAG_CUTOFFS_JSON: Path = CONFIGS_DIR / "tag_cutoffs.json"
 #: Pre-registered record of the current per-model defaults; the benchmark and the
@@ -215,6 +216,8 @@ MAX_VIDEO_UPLOAD_BYTES: int = 1000 * 1024 * 1024
 VIDEO_DEFAULT_FPS: float = 25.0
 #: Default processing limit in seconds; the user may raise it in the UI.
 VIDEO_DEFAULT_MAX_SECONDS: float = 60.0
+VIDEO_FEED_DEFAULT_LIMIT: int = 50
+VIDEO_FEED_MAX_LIMIT: int = 200
 
 # ---------------------------------------------------------------------------
 # Annotation colours (RGB) keyed by class name. A stable colour per class keeps

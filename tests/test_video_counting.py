@@ -15,7 +15,10 @@ from core.detector import Detection
 from core.video_counting import (
     VideoProcessingError,
     _create_bytetrack,
+    load_enabled_pipeline_model_keys,
+    load_pipeline_model_key,
     process_video,
+    reconcile_rickshaw_detections,
     verify_video_provenance,
 )
 
@@ -221,6 +224,28 @@ def test_bytetrack_factory_uses_supervision_compatible_tracker(monkeypatch):
         "high_conf_det_threshold": 0.6,
         "minimum_consecutive_frames": 2,
     }
+
+
+def test_pipeline_models_keep_the_current_video_model_and_exclude_rtdetr() -> None:
+    assert load_pipeline_model_key() == "yolov8n"
+    enabled = load_enabled_pipeline_model_keys()
+    assert enabled == ("yolov8n", "yolov8s")
+    assert "rtdetr-l" not in enabled
+
+
+def test_rickshaw_reconciliation_replaces_overlapping_base_vehicle() -> None:
+    base = [
+        Detection(2, "car", 0.9, (10, 10, 60, 60)),
+        Detection(3, "motorcycle", 0.8, (100, 10, 140, 50)),
+    ]
+    fine = [Detection(0, "rickshaw", 0.7, (12, 12, 58, 58))]
+
+    result = reconcile_rickshaw_detections(base, fine)
+
+    assert [(item.class_name, item.class_id) for item in result] == [
+        ("motorcycle", 3),
+        ("rickshaw", 99),
+    ]
 
 
 def test_real_bytetrack_handles_synthetic_crossing_clip_when_installed(tmp_path):

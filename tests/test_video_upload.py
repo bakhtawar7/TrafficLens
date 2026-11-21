@@ -6,6 +6,7 @@ Real detector weights are never loaded: a SyntheticDetector stub is used through
 from __future__ import annotations
 
 import csv
+import gc
 import hashlib
 import struct
 import tempfile
@@ -21,6 +22,7 @@ from core.detector import Detection
 from core.video_counting import (
     VideoProcessingError,
     _create_bytetrack,
+    benchmark_quality_presets,
     draw_line_on_frame,
     file_content_hash,
     list_sample_clips,
@@ -236,6 +238,110 @@ def test_temp_file_deleted_even_after_exception(tmp_path):
     assert not cleanup_path[0].exists()
 
 
+def test_upload_source_temp_file_is_deleted_when_validation_raises(monkeypatch):
+    from app.ui import video_tab
+
+    state = {}
+    created_paths = []
+    real_temporary_directory = tempfile.TemporaryDirectory
+
+    class TrackedTemporaryDirectory:
+        def __init__(self, *args, **kwargs):
+            self._temporary_directory = real_temporary_directory(*args, **kwargs)
+            self.name = self._temporary_directory.name
+            created_paths.append(Path(self.name))
+
+        def cleanup(self):
+            self._temporary_directory.cleanup()
+
+    class Uploaded:
+        name = "synthetic.mp4"
+
+        def getvalue(self):
+            return b"synthetic upload"
+
+    monkeypatch.setattr(video_tab.st, "session_state", state)
+    monkeypatch.setattr(video_tab.tempfile, "TemporaryDirectory", TrackedTemporaryDirectory)
+
+    def fail_validation(*args, **kwargs):
+        raise VideoProcessingError("synthetic validation failure")
+
+    monkeypatch.setattr(video_tab, "validate_video_file", fail_validation)
+    with pytest.raises(VideoProcessingError, match="synthetic validation failure"):
+        video_tab._prepare_uploaded_source(Uploaded())
+
+    assert len(created_paths) == 1
+    assert not created_paths[0].exists()
+
+
+def test_replacing_upload_releases_old_source_and_cached_frame_data(monkeypatch):
+    from app.ui import video_tab
+
+    state = {}
+    monkeypatch.setattr(video_tab.st, "session_state", state)
+    monkeypatch.setattr(
+        video_tab,
+        "validate_video_file",
+        lambda *_args, **_kwargs: {
+            "width": 160, "height": 120, "fps": 10.0, "assumed_fps": False,
+            "frame_count": 20, "duration_s": 2.0,
+        },
+    )
+
+    class Uploaded:
+        def __init__(self, name, data):
+            self.name = name
+            self.data = data
+
+        def getvalue(self):
+            return self.data
+
+    first = video_tab._prepare_uploaded_source(Uploaded("first.mp4", b"first"))
+    first_path = first["path"]
+    state[video_tab._KEY_CACHE] = {"first": (object(), b"video", b"csv")}
+    state[video_tab._KEY_PARAMS] = {"path": first_path}
+
+    second = video_tab._prepare_uploaded_source(Uploaded("second.mp4", b"second"))
+
+    assert not first_path.exists()
+    assert second["path"].exists()
+    assert state[video_tab._KEY_CACHE] == {}
+    assert video_tab._KEY_PARAMS not in state
+    video_tab._release_prepared_source()
+    assert not second["path"].exists()
+
+
+def test_upload_temp_source_is_removed_when_session_state_is_released(monkeypatch):
+    from app.ui import video_tab
+
+    state = {}
+    monkeypatch.setattr(video_tab.st, "session_state", state)
+    monkeypatch.setattr(
+        video_tab,
+        "validate_video_file",
+        lambda *_args, **_kwargs: {
+            "width": 160, "height": 120, "fps": 10.0, "assumed_fps": False,
+            "frame_count": 20, "duration_s": 2.0,
+        },
+    )
+
+    class Uploaded:
+        name = "session.mp4"
+
+        def getvalue(self):
+            return b"session upload"
+
+    prepared = video_tab._prepare_uploaded_source(Uploaded())
+    source_path = prepared["path"]
+    assert source_path.exists()
+
+    state.clear()
+    del prepared
+    gc.collect()
+
+    assert not source_path.exists()
+
+
 # ---------------------------------------------------------------------------
 # 3. process_video_upload — no provenance required for uploads
 # ---------------------------------------------------------------------------
@@ -266,6 +372,96 @@ def test_upload_crossing_counts_match_synthetic_detector(tmp_path):
         tracker_factory=SyntheticTracker,
     )
     assert (result.inbound, result.outbound) == (1, 1)
+
+
+def test_live_view_with_rickshaw_mode_off_preserves_crossing_output(tmp_path):
+    video = _write_crossing_video(tmp_path / "v")
+    standard = process_video_upload(
+        video, tmp_path / "standard.mp4", tmp_path / "standard.csv",
+        CrossingDetector(), (0, 60), (159, 60),
+        tracker_factory=SyntheticTracker,
+    )
+    live_updates = []
+    live = process_video_upload(
+        video, tmp_path / "live.mp4", tmp_path / "live.csv",
+        CrossingDetector(), (0, 60), (159, 60),
+        tracker_factory=SyntheticTracker,
+        live_view=True,
+        frame_callback=lambda frame, state: live_updates.append((frame.shape, state)),
+    )
+
+    assert live.crossings == standard.crossings
+    assert live.inbound_by_class == standard.inbound_by_class
+    assert live.outbound_by_class == standard.outbound_by_class
+    assert live_updates
+    capture = cv2.VideoCapture(str(tmp_path / "live.mp4"))
+    assert capture.isOpened()
+    assert int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) > 160
+    assert int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) == 120
+    capture.release()
+
+
+def test_quality_resize_preserves_output_dimensions_and_benchmark_reports_each_preset(tmp_path):
+    video = _write_crossing_video(tmp_path / "v")
+    seen_shapes = []
+
+    class ShapeRecordingDetector(CrossingDetector):
+        def detect(self, image, *args, **kwargs):
+            seen_shapes.append(image.shape[:2])
+            return super().detect(image, *args, **kwargs)
+
+    result = process_video_upload(
+        video, tmp_path / "resized.mp4", tmp_path / "resized.csv",
+        ShapeRecordingDetector(), (0, 60), (159, 60),
+        tracker_factory=SyntheticTracker,
+        max_dimension=64,
+        quality_preset="Fast",
+    )
+    assert seen_shapes and all(max(shape) <= 64 for shape in seen_shapes)
+    assert (result.width, result.height) == (160, 120)
+
+    measured = benchmark_quality_presets(
+        video, ShapeRecordingDetector(), sample_inferences=1
+    )
+    assert set(measured) == {"Fast", "Balanced", "Full"}
+    assert all(value > 0 for value in measured.values())
+
+
+def test_live_worker_output_temp_file_is_deleted_after_processing_exception(monkeypatch):
+    from app.ui import video_tab
+
+    state = {}
+    monkeypatch.setattr(video_tab.st, "session_state", state)
+
+    def fail_processing(*_args, **_kwargs):
+        raise VideoProcessingError("synthetic worker failure")
+
+    monkeypatch.setattr(video_tab, "process_video_upload", fail_processing)
+    run = video_tab._start_live_run({
+        "cache_key": "synthetic",
+        "path": Path("not-read.mp4"),
+        "detector": CrossingDetector(),
+        "line_start": (0, 0),
+        "line_end": (1, 1),
+        "start_s": 0.0,
+        "end_s": None,
+        "frame_stride": 1,
+        "inbound_label": "Inbound",
+        "outbound_label": "Outbound",
+        "source_note": "",
+        "trail_length": 12,
+        "trails_enabled": True,
+        "max_dimension": None,
+        "rickshaw_detector": None,
+        "quality_preset": "Full",
+        "rickshaw_mode": False,
+    })
+    output_directory = Path(run["temporary"].name)
+    run["thread"].join(timeout=5)
+
+    assert not run["thread"].is_alive()
+    assert run["error"] == "VideoProcessingError: synthetic worker failure"
+    assert not output_directory.exists()
 
 
 def test_upload_crossing_csv_has_extended_columns(tmp_path):

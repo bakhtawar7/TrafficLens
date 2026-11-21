@@ -188,12 +188,16 @@ def test_video_tab_disclaims_accuracy_and_is_no_longer_a_placeholder(app) -> Non
     messages = [warning.value for warning in app.warning]
     assert not any("Planned for Week 3" in message for message in messages)
     assert sum("Planned for Week 4" in message for message in messages) == 1
-    assert not app.metric
+    counts = metrics_of(app)
+    assert counts["Total crossings"] == "0"
+    assert counts["Vehicles in view"] == "0"
     assert not app.download_button
     # Reliability is no longer a placeholder: it prompts for an upload instead.
     assert any("compare the models" in info.value for info in app.info)
-    assert any("Upload a video" in info.value for info in app.info)
-    assert any("carry no accuracy claim" in value.value for value in app.markdown)
+    assert any(uploader.label == "Upload video" for uploader in app.file_uploader)
+    assert any("Not an evaluation" in value.value for value in app.markdown)
+    assert any("Live demonstration" in value.value for value in app.caption)
+    assert any("Traffic" in value.value for value in app.markdown)
     assert not any("reliability scoring" in message.lower() for message in messages)
 
 
@@ -212,7 +216,11 @@ def test_image_tab_counts_an_uploaded_image(app) -> None:
     counts = metrics_of(app)
     assert counts["Total vehicles"] == "5"
     assert (counts["Car"], counts["Motorcycle"], counts["Bus"], counts["Truck"]) == ("2", "1", "1", "1")
-    assert len(app.image) == 3, "original, annotated, and density heatmap images should render"
+    assert len(app.image) == 13, (
+        "original, annotated, density heatmap, and five thumbnails with enlarge views should render"
+    )
+    assert any("Traffic panel" in item.value for item in app.markdown)
+    assert counts["Vehicles detected"] == "5"
     download_labels = sorted(
         button.label for button in app.download_button
         if button.label.startswith("Download ")
@@ -234,9 +242,12 @@ def test_history_tab_discloses_local_filename_storage_and_exports(app) -> None:
 
 def test_finetuned_toggle_is_off_by_default_and_does_not_change_base_counts(app) -> None:
     uploaded(app)
+    relevant_metrics = {
+        "Total vehicles", "Car", "Motorcycle", "Bus", "Truck",
+    }
     baseline = {
         key: value for key, value in metrics_of(app).items()
-        if key != "Inference (ms)"
+        if key in relevant_metrics
     }
     toggle = next(
         widget for widget in app.toggle
@@ -248,13 +259,16 @@ def test_finetuned_toggle_is_off_by_default_and_does_not_change_base_counts(app)
 
     after_toggle = {
         key: value for key, value in metrics_of(app).items()
-        if key not in {"Inference (ms)", "Rickshaw count (fine tuned)"}
+        if key in relevant_metrics
     }
     assert after_toggle == baseline
     after_toggle = metrics_of(app)
     assert after_toggle["Rickshaw count (fine tuned)"] == "1"
     assert after_toggle["Total vehicles"] == "5"
-    assert len(app.image) == 4, "original, annotated, heatmap, and fine-tuned visualisation should render"
+    assert len(app.image) == 16, (
+        "original, annotated, heatmap, fine-tuned visualisation, and reconciled "
+        "thumbnails with enlarge views should render"
+    )
     assert sum(button.label.startswith("Download ") for button in app.download_button) == 5
 
 
@@ -269,7 +283,7 @@ def test_image_tab_optional_zone_reports_standard_model_counts_and_occupancy(app
 
     assert not app.exception
     table = next(element for element in app.dataframe if "Vehicles in zone" in element.value.columns)
-    assert set(table.value["Model"]) == {"YOLOv8n", "YOLOv8s", "RT-DETR-L"}
+    assert set(table.value["Model"]) == {"YOLOv8n", "YOLOv8s"}
     occupancy = [float(value.rstrip("%")) for value in table.value["Occupancy"]]
     assert all(0 < value < 100 for value in occupancy)
     assert any("PCU needs a cited source" in element.value for element in app.info)
@@ -335,7 +349,10 @@ def test_image_tab_reports_an_empty_file_without_detecting(app) -> None:
 def test_reliability_tab_asks_for_an_upload_before_doing_anything(app) -> None:
     app.run()
     assert any("compare the models" in info.value for info in app.info)
-    assert not app.metric
+    assert not any(
+        metric.label in {"Total vehicles", "Car", "Bus", "Truck", "Motorcycle"}
+        for metric in app.metric
+    )
 
 
 def test_reliability_tab_reports_counts_range_and_agreement(app) -> None:

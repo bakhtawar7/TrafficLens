@@ -12,20 +12,23 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import math
 import shutil
 import subprocess
+import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Callable, Iterator, Protocol
+from typing import Callable, Protocol, Sequence
 from urllib.parse import urlparse
 
 import cv2
 import numpy as np
 import supervision as sv
 
-from . import config, settings
+from . import config, live_panel, settings
 from .detector import Detection, Detector
 
 
@@ -61,6 +64,9 @@ class VideoCountResult:
     fragment_count: int = 0
     partial: bool = False
     source_note: str = ""
+    feed_events: tuple[dict, ...] = ()
+    timeline: tuple[dict, ...] = ()
+    quality_preset: str = "Full"
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +242,136 @@ def file_content_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+QUALITY_PRESETS: dict[str, tuple[int | None, int]] = {
+    "Fast": (640, 2),
+    "Balanced": (960, 1),
+    "Full": (None, 1),
+}
+
+
+def load_enabled_pipeline_model_keys(
+    path: Path = config.PIPELINE_MODELS_JSON,
+) -> tuple[str, ...]:
+    """Return enabled pretrained model keys, excluding RT-DETR-L."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise VideoProcessingError(
+            f"Could not load enabled pipeline models from {path}: {error}"
+        ) from error
+    enabled = record.get("enabled_models")
+    if not isinstance(enabled, list) or not enabled:
+        raise VideoProcessingError(
+            f"{path} must contain a non-empty enabled_models list."
+        )
+    excluded = set(record.get("excluded_models", ())) | {"rtdetr-l"}
+    eligible = [
+        key for key in enabled
+        if isinstance(key, str)
+        and key in config.PRETRAINED_MODEL_KEYS
+        and key not in excluded
+    ]
+    if not eligible:
+        raise VideoProcessingError(
+            f"{path} has no enabled supported pretrained video model; RT-DETR-L is excluded."
+        )
+    return tuple(eligible)
+
+
+def load_pipeline_model_key(
+    path: Path = config.PIPELINE_MODELS_JSON,
+) -> str:
+    """Return the default video model, restricted to configured enabled models."""
+    eligible = load_enabled_pipeline_model_keys(path)
+    if config.DEFAULT_MODEL_NAME in eligible:
+        return config.DEFAULT_MODEL_NAME
+    return eligible[0]
+
+
+def rickshaw_model_is_enabled(
+    path: Path = config.PIPELINE_MODELS_JSON,
+) -> bool:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise VideoProcessingError(
+            f"Could not load enabled pipeline models from {path}: {error}"
+        ) from error
+    return (
+        record.get("rickshaw_model") == config.FINETUNED_MODEL_KEY
+        and record.get("rickshaw_model_enabled") is True
+    )
+
+
+def _resize_for_quality(
+    frame: np.ndarray,
+    max_dimension: int | None,
+) -> tuple[np.ndarray, float]:
+    if max_dimension is None or max(frame.shape[:2]) <= max_dimension:
+        return frame, 1.0
+    scale = max_dimension / max(frame.shape[:2])
+    resized = cv2.resize(
+        frame,
+        (max(1, round(frame.shape[1] * scale)), max(1, round(frame.shape[0] * scale))),
+        interpolation=cv2.INTER_AREA,
+    )
+    return resized, scale
+
+
+def benchmark_quality_presets(
+    video_path: Path,
+    detector: Detector,
+    *,
+    settings_path: Path = config.FINAL_SETTINGS_JSON,
+    sample_inferences: int = 8,
+) -> dict[str, float]:
+    """Measure source-frame throughput for each preset on the current machine."""
+    model_key = load_pipeline_model_key()
+    model_settings = settings.settings_record(settings_path)["models"].get(model_key)
+    if not model_settings:
+        raise VideoProcessingError(
+            f"Frozen settings do not include enabled model {model_key!r}."
+        )
+    confidence = float(model_settings["confidence"])
+    input_size = model_settings.get("input_size")
+    nms_iou = model_settings.get("nms_iou") if model_settings.get("uses_nms") else None
+    warmup = getattr(detector, "warmup", None)
+    if callable(warmup):
+        warmup()
+
+    measured: dict[str, float] = {}
+    for name, (max_dimension, stride) in QUALITY_PRESETS.items():
+        capture = cv2.VideoCapture(str(video_path))
+        if not capture.isOpened():
+            capture.release()
+            raise VideoProcessingError(f"Could not open '{video_path.name}' for speed test.")
+        source_frames = 0
+        inferences = 0
+        started = time.perf_counter()
+        try:
+            while inferences < sample_inferences:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                source_frames += 1
+                if (source_frames - 1) % stride:
+                    continue
+                resized, _ = _resize_for_quality(frame, max_dimension)
+                detector.detect(
+                    resized, confidence, input_size=input_size, nms_iou=nms_iou
+                )
+                inferences += 1
+        finally:
+            capture.release()
+        elapsed = time.perf_counter() - started
+        if inferences == 0:
+            raise VideoProcessingError(
+                f"No readable video frames were available to measure the {name} preset."
+            )
+        measured[name] = source_frames / max(elapsed, 1e-9)
+    return measured
+
+
 # ---------------------------------------------------------------------------
 # ByteTrack factory
 # ---------------------------------------------------------------------------
@@ -260,8 +396,22 @@ def _create_bytetrack(frame_rate: float, confidence: float) -> _Tracker:
 # Detection helpers
 # ---------------------------------------------------------------------------
 
-def _to_supervision_detections(detections: list[Detection]) -> sv.Detections:
-    vehicles = [d for d in detections if d.class_name in config.TARGET_CLASS_NAMES]
+def _to_supervision_detections(
+    detections: list[Detection],
+    *,
+    include_other: bool = False,
+) -> sv.Detections:
+    vehicles = [
+        detection for detection in detections
+        if detection.class_name in config.TARGET_CLASS_NAMES
+        or (
+            include_other
+            and live_panel.traffic_category(
+                detection.class_name, rickshaw_enabled=True
+            ) == "other"
+        )
+        or (include_other and detection.class_name == "rickshaw")
+    ]
     if not vehicles:
         return sv.Detections(
             xyxy=np.empty((0, 4), dtype=np.float32),
@@ -273,6 +423,50 @@ def _to_supervision_detections(detections: list[Detection]) -> sv.Detections:
         confidence=np.asarray([d.confidence for d in vehicles], dtype=np.float32),
         class_id=np.asarray([d.class_id for d in vehicles], dtype=np.int32),
     )
+
+
+def _box_iou(left: Sequence[float], right: Sequence[float]) -> float:
+    x0 = max(float(left[0]), float(right[0]))
+    y0 = max(float(left[1]), float(right[1]))
+    x1 = min(float(left[2]), float(right[2]))
+    y1 = min(float(left[3]), float(right[3]))
+    intersection = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    left_area = max(0.0, float(left[2]) - float(left[0])) * max(
+        0.0, float(left[3]) - float(left[1])
+    )
+    right_area = max(0.0, float(right[2]) - float(right[0])) * max(
+        0.0, float(right[3]) - float(right[1])
+    )
+    union = left_area + right_area - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def reconcile_rickshaw_detections(
+    detections: Sequence[Detection],
+    rickshaw_detections: Sequence[Detection],
+    *,
+    iou_threshold: float = 0.5,
+) -> list[Detection]:
+    """Replace overlapping base vehicle boxes with rickshaw-aware boxes."""
+    reconciled = list(detections)
+    for candidate in sorted(
+        rickshaw_detections, key=lambda detection: detection.confidence, reverse=True
+    ):
+        overlaps = [
+            index for index, detection in enumerate(reconciled)
+            if detection.class_name in config.TARGET_CLASS_NAMES
+            and _box_iou(detection.xyxy, candidate.xyxy) >= iou_threshold
+        ]
+        if overlaps:
+            best_index = max(
+                overlaps,
+                key=lambda index: _box_iou(reconciled[index].xyxy, candidate.xyxy),
+            )
+            reconciled.pop(best_index)
+        reconciled.append(
+            Detection(99, "rickshaw", candidate.confidence, candidate.xyxy)
+        )
+    return reconciled
 
 
 def _signed_side(
@@ -304,6 +498,27 @@ def _crosses_line_segment(
         -1e-9 <= motion_fraction <= 1.0 + 1e-9
         and -1e-9 <= line_fraction <= 1.0 + 1e-9
     )
+
+
+def _point_segment_distance(
+    point: tuple[float, float],
+    start: tuple[int, int],
+    end: tuple[int, int],
+) -> float:
+    segment_x, segment_y = end[0] - start[0], end[1] - start[1]
+    denominator = segment_x * segment_x + segment_y * segment_y
+    if denominator == 0:
+        return math.dist(point, start)
+    fraction = max(
+        0.0,
+        min(
+            1.0,
+            ((point[0] - start[0]) * segment_x
+             + (point[1] - start[1]) * segment_y) / denominator,
+        ),
+    )
+    nearest = (start[0] + fraction * segment_x, start[1] + fraction * segment_y)
+    return math.dist(point, nearest)
 
 
 def _line_direction(previous_side: int, current_side: int) -> str:
@@ -458,8 +673,25 @@ def _run_counting_loop(
     outbound_label: str = "Outbound",
     stop_flag: list[bool] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
+    frame_callback: Callable[[np.ndarray, dict[str, object]], None] | None = None,
+    live_view: bool = False,
+    trail_length: int = 12,
+    trails_enabled: bool = True,
+    max_dimension: int | None = None,
+    rickshaw_detector: Detector | None = None,
+    rickshaw_confidence: float | None = None,
+    rickshaw_input_size: int | None = None,
+    rickshaw_nms_iou: float | None = None,
+    quality_preset: str = "Full",
+    feed_limit: int = config.VIDEO_FEED_MAX_LIMIT,
 ) -> VideoCountResult:
     """Core frame loop.  Shared by upload and sample-clip entry points."""
+    live_view = live_view or frame_callback is not None
+    if trail_length < 0:
+        raise ValueError("trail_length must be non-negative.")
+    if feed_limit < 1:
+        raise ValueError("feed_limit must be positive.")
+    rickshaw_mode = rickshaw_detector is not None
     cap = cv2.VideoCapture(str(input_path))
     if not cap.isOpened():
         raise VideoProcessingError(
@@ -488,7 +720,8 @@ def _run_counting_loop(
     # Write raw mp4v first; re-encode to H.264 afterwards if ffmpeg available
     raw_output = output_path.with_suffix(".raw.mp4")
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(raw_output), fourcc, fps, (width, height))
+    output_width = width + live_panel.traffic_panel_width(width) if live_view else width
+    writer = cv2.VideoWriter(str(raw_output), fourcc, fps, (output_width, height))
     if not writer.isOpened():
         cap.release()
         raise VideoProcessingError(
@@ -497,9 +730,16 @@ def _run_counting_loop(
         )
 
     tracker = (tracker_factory or _create_bytetrack)(fps, confidence)
-    track_sides: dict[int, tuple[int, tuple[float, float]]] = {}
+    track_sides: dict[int, tuple[int, tuple[float, float], int]] = {}
     track_first_seen: dict[int, int] = {}
+    track_classes: dict[int, str] = {}
+    track_confidences: dict[int, float] = {}
+    track_trails: dict[int, deque[tuple[int, int]]] = {}
+    sharpest_by_track: dict[int, tuple[float, np.ndarray]] = {}
     crossings: list[dict] = []
+    feed_events: list[dict] = []
+    timeline: list[dict] = []
+    event_order = 0
     inbound = 0
     outbound = 0
     inbound_by_class: dict[str, int] = {}
@@ -509,15 +749,10 @@ def _run_counting_loop(
     partial = False
 
     # Class id → name mapping from registry detections
-    class_id_to_name: dict[int, str] = {
-        v: k for k, v in {
-            "car": 2, "motorcycle": 3, "bus": 5, "truck": 7
-        }.items()
-    }
-
     if start_frame > 0:
         cap.set(cv2.CAP_PROP_POS_FRAMES, float(start_frame))
     actual_end = end_frame if end_frame is not None else (total_frames_prop or 10**9)
+    processing_started = time.perf_counter()
 
     try:
         while True:
@@ -536,60 +771,214 @@ def _run_counting_loop(
             if not success:
                 break
 
-            dets = detector.detect(frame, confidence, input_size=input_size, nms_iou=nms_iou)
-            sv_dets = _to_supervision_detections(dets)
+            inference_frame, scale = _resize_for_quality(frame, max_dimension)
+            dets = detector.detect(
+                inference_frame, confidence, input_size=input_size, nms_iou=nms_iou
+            )
+            if scale != 1.0:
+                dets = [
+                    Detection(
+                        item.class_id,
+                        item.class_name,
+                        item.confidence,
+                        tuple(value / scale for value in item.xyxy),
+                    )
+                    for item in dets
+                ]
+            if rickshaw_detector is not None:
+                extra_detections = rickshaw_detector.detect(
+                    inference_frame,
+                    float(rickshaw_confidence),
+                    input_size=rickshaw_input_size,
+                    nms_iou=rickshaw_nms_iou,
+                )
+                if scale != 1.0:
+                    extra_detections = [
+                        Detection(
+                            item.class_id,
+                            "rickshaw",
+                            item.confidence,
+                            tuple(value / scale for value in item.xyxy),
+                        )
+                        for item in extra_detections
+                    ]
+                dets = reconcile_rickshaw_detections(dets, extra_detections)
+            sv_dets = _to_supervision_detections(dets, include_other=live_view)
             tracked = tracker.update(sv_dets)
 
-            # Map class_id back to name for per-class tracking
-            det_class_map: dict[int, str] = {}
-            for d in dets:
-                if d.class_name in config.TARGET_CLASS_NAMES:
-                    det_class_map[d.class_id] = d.class_name
-
+            det_class_map = {
+                item.class_id: item.class_name
+                for item in dets
+                if item.class_name in config.TARGET_CLASS_NAMES
+                or (
+                    live_view
+                    and live_panel.traffic_category(
+                        item.class_name, rickshaw_enabled=rickshaw_mode
+                    ) == "other"
+                )
+                or (rickshaw_mode and item.class_name == "rickshaw")
+            }
             tids = tracked.tracker_id
+            track_rows: list[dict[str, object]] = []
+            active_ids: set[int] = set()
+            crossing_ids: set[int] = set()
+            confidences = tracked.confidence
             if tids is not None:
                 for idx, track_val in enumerate(tids):
                     track_id = int(track_val)
                     if track_id < 0:
+                        continue
+                    class_id = (
+                        int(tracked.class_id[idx])
+                        if tracked.class_id is not None else -1
+                    )
+                    class_name = det_class_map.get(
+                        class_id, "other" if live_view else "unknown"
+                    )
+                    if live_panel.traffic_category(
+                        class_name, rickshaw_enabled=rickshaw_mode
+                    ) is None:
                         continue
                     x0, y0, x1, y1 = tracked.xyxy[idx]
                     anchor = (float((x0 + x1) / 2), float(y1))
                     side = _signed_side(anchor, line_start, line_end)
                     if side == 0:
                         continue
+                    active_ids.add(track_id)
+                    track_classes[track_id] = class_name
+                    confidence_value = (
+                        float(confidences[idx]) if confidences is not None else 0.0
+                    )
+                    track_confidences[track_id] = confidence_value
+                    if trails_enabled and trail_length:
+                        points = track_trails.setdefault(
+                            track_id, deque(maxlen=trail_length)
+                        )
+                        points.append((int(round(anchor[0])), int(round(anchor[1]))))
+                    if live_view and _point_segment_distance(
+                        anchor, line_start, line_end
+                    ) <= max(48.0, min(width, height) * 0.12):
+                        best = live_panel.sharpest_crop(
+                            frame, tracked.xyxy[idx], sharpest_by_track.get(track_id)
+                        )
+                        if best is not None:
+                            score, crop = best
+                            if max(crop.shape[:2]) > 256:
+                                ratio = 256 / max(crop.shape[:2])
+                                crop = cv2.resize(
+                                    crop,
+                                    (
+                                        max(1, round(crop.shape[1] * ratio)),
+                                        max(1, round(crop.shape[0] * ratio)),
+                                    ),
+                                    interpolation=cv2.INTER_AREA,
+                                )
+                            sharpest_by_track[track_id] = (score, crop)
                     prev = track_sides.get(track_id)
                     if track_id not in track_first_seen:
                         track_first_seen[track_id] = frames_processed
-                    elif track_id in track_first_seen and prev is not None:
+                    elif prev is not None:
                         # Detect re-appearance after a gap → fragment
-                        if abs(frames_processed - prev[2]) > fps * 2:  # type: ignore[index]
+                        if abs(frames_processed - prev[2]) > fps * 2:
                             fragment_count += 1
                     if prev is not None and prev[0] != side:
                         if _crosses_line_segment(prev[1], anchor, line_start, line_end):
                             direction = _line_direction(prev[0], side)
-                            # Determine class name from class_id in supervised det
-                            class_id = int(tracked.class_id[idx]) if tracked.class_id is not None else -1
-                            class_name = det_class_map.get(class_id, "unknown")
+                            frame_number = (
+                                int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+                                if live_view else frames_processed + start_frame
+                            )
+                            time_s = round(frame_number / fps, 3)
                             crossings.append({
                                 "track_id": track_id,
-                                "frame": frames_processed + start_frame,
-                                "time_s": round((frames_processed + start_frame) / fps, 3),
+                                "frame": frame_number,
+                                "time_s": time_s,
                                 "direction": direction,
                                 "class": class_name,
                             })
+                            crossing_ids.add(track_id)
                             if direction == "inbound":
                                 inbound += 1
                                 inbound_by_class[class_name] = inbound_by_class.get(class_name, 0) + 1
                             else:
                                 outbound += 1
                                 outbound_by_class[class_name] = outbound_by_class.get(class_name, 0) + 1
+                            if live_view:
+                                selected_crop = sharpest_by_track.pop(track_id, None)
+                                thumbnail = (
+                                    selected_crop[1].copy()
+                                    if selected_crop is not None else None
+                                )
+                                feed_events.append({
+                                    **crossings[-1],
+                                    "confidence": confidence_value,
+                                    "thumbnail": thumbnail,
+                                    "event_order": event_order,
+                                })
+                                event_order += 1
+                                if len(feed_events) > feed_limit:
+                                    del feed_events[:len(feed_events) - feed_limit]
                     track_sides[track_id] = (side, anchor, frames_processed)  # type: ignore[assignment]
+                    track_rows.append({
+                        "track_id": track_id,
+                        "class": class_name,
+                        "confidence": confidence_value,
+                        "xyxy": tuple(float(value) for value in tracked.xyxy[idx]),
+                    })
 
-            _draw_frame(
-                frame, tracked, line_start, line_end, inbound, outbound,
-                inbound_label, outbound_label,
+            frame_number = (
+                int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+                if live_view else frames_processed + start_frame
             )
-            writer.write(frame)
+            time_s = frame_number / fps
+            elapsed_process = time.perf_counter() - processing_started
+            measured_fps = (frames_processed + 1) / max(elapsed_process, 1e-9)
+            tally = live_panel.build_tally(
+                crossings, rickshaw_enabled=rickshaw_mode
+            )
+            if live_view:
+                annotated = live_panel.draw_tracking_overlay(
+                    frame,
+                    track_rows,
+                    track_trails if trails_enabled else {},
+                    line_start,
+                    line_end,
+                    inbound_label,
+                    outbound_label,
+                    frame_number=frame_number,
+                    time_s=time_s,
+                    measured_fps=measured_fps,
+                    crossing_ids=crossing_ids,
+                )
+                panel_state = {
+                    "frame": frame_number,
+                    "time_s": time_s,
+                    "tally": tally,
+                    "vehicles_in_view": len(active_ids),
+                    "elapsed_s": time_s - start_frame / fps,
+                    "measured_fps": measured_fps,
+                }
+                timeline.append(panel_state)
+                composite = live_panel.compose_traffic_frame(
+                    annotated,
+                    tally,
+                    vehicles_in_view=len(active_ids),
+                    elapsed_s=float(panel_state["elapsed_s"]),
+                    feed=feed_events,
+                )
+                writer.write(composite)
+                if frame_callback is not None:
+                    frame_callback(annotated.copy(), {
+                        **panel_state,
+                        "tracks": track_rows,
+                        "feed": list(feed_events),
+                    })
+            else:
+                _draw_frame(
+                    frame, tracked, line_start, line_end, inbound, outbound,
+                    inbound_label, outbound_label,
+                )
+                writer.write(frame)
             frames_processed += 1
 
             if progress_callback is not None:
@@ -635,6 +1024,9 @@ def _run_counting_loop(
         track_count=len(track_first_seen),
         fragment_count=fragment_count,
         partial=partial,
+        feed_events=tuple(feed_events),
+        timeline=tuple(timeline),
+        quality_preset=quality_preset,
     )
     # Attach encoding metadata as a non-frozen attribute via object.__setattr__
     object.__setattr__(result, "_encoding_used", encoding_used)
@@ -662,11 +1054,19 @@ def process_video_upload(
     outbound_label: str = "Outbound",
     stop_flag: list[bool] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
+    frame_callback: Callable[[np.ndarray, dict[str, object]], None] | None = None,
     source_note: str = "",
+    live_view: bool = False,
+    trail_length: int = 12,
+    trails_enabled: bool = True,
+    max_dimension: int | None = None,
+    rickshaw_detector: Detector | None = None,
+    quality_preset: str = "Full",
+    feed_limit: int = config.VIDEO_FEED_MAX_LIMIT,
 ) -> VideoCountResult:
     """Process an uploaded video file.  No provenance row is required."""
     settings_record = settings.settings_record(settings_path)
-    model_key = config.DEFAULT_MODEL_NAME
+    model_key = load_pipeline_model_key()
     model_settings = settings_record["models"].get(model_key)
     if not model_settings:
         raise VideoProcessingError(
@@ -675,6 +1075,32 @@ def process_video_upload(
     confidence = float(model_settings["confidence"])
     input_size = model_settings.get("input_size")
     nms_iou = model_settings.get("nms_iou") if model_settings.get("uses_nms") else None
+    rickshaw_options: dict[str, object] = {}
+    if rickshaw_detector is not None:
+        if not rickshaw_model_is_enabled():
+            raise VideoProcessingError(
+                "Rickshaw-aware mode is disabled in configs/pipeline_models.json."
+            )
+        try:
+            fine_settings = json.loads(
+                config.FINETUNED_SETTINGS_JSON.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as error:
+            raise VideoProcessingError(
+                f"Could not load frozen rickshaw detector settings: {error}"
+            ) from error
+        if fine_settings.get("model_key") != config.FINETUNED_MODEL_KEY:
+            raise VideoProcessingError(
+                "Frozen rickshaw settings reference an unexpected model."
+            )
+        rickshaw_options = {
+            "rickshaw_confidence": float(fine_settings["confidence"]),
+            "rickshaw_input_size": int(fine_settings["input_size"]),
+            "rickshaw_nms_iou": (
+                float(fine_settings["nms_iou"])
+                if fine_settings.get("uses_nms") else None
+            ),
+        }
 
     meta = validate_video_file(input_path)
     fps = meta["fps"]
@@ -693,6 +1119,15 @@ def process_video_upload(
         outbound_label=outbound_label,
         stop_flag=stop_flag,
         progress_callback=progress_callback,
+        frame_callback=frame_callback,
+        live_view=live_view,
+        trail_length=trail_length,
+        trails_enabled=trails_enabled,
+        max_dimension=max_dimension,
+        rickshaw_detector=rickshaw_detector,
+        quality_preset=quality_preset,
+        feed_limit=feed_limit,
+        **rickshaw_options,
     )
     # Attach source note
     object.__setattr__(result, "source_note", source_note)
@@ -722,11 +1157,11 @@ def process_video(
     verify_video_provenance(Path(input_path).name, provenance_path)
 
     settings_record = settings.settings_record(settings_path)
-    model_key = config.DEFAULT_MODEL_NAME
+    model_key = load_pipeline_model_key()
     model_settings = settings_record["models"].get(model_key)
     if not model_settings:
         raise VideoProcessingError(
-            f"Frozen settings do not include the video model {model_key}."
+            f"Frozen settings do not include enabled video model {model_key}."
         )
     confidence = float(model_settings["confidence"])
     input_size = model_settings.get("input_size")

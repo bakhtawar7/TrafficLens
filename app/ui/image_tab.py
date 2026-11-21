@@ -17,8 +17,12 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core import annotate, config, counting, export, history, validation, zones
+from core import annotate, config, counting, export, history, live_panel, validation, zones
 from core.counting import CountResult
+from core.video_counting import (
+    load_enabled_pipeline_model_keys,
+    reconcile_rickshaw_detections,
+)
 
 
 def _to_rgb(image_bgr):
@@ -52,6 +56,88 @@ def _render_table(result: CountResult) -> None:
         for d in result.detections
     ]
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+
+def _render_static_traffic_panel(
+    image_bgr: np.ndarray,
+    results: list[CountResult],
+    *,
+    rickshaw_mode: bool,
+) -> None:
+    counts = {
+        name: 0
+        for name in live_panel.CATEGORY_ORDER
+        if name != "rickshaw" or rickshaw_mode
+    }
+    detections = []
+    if rickshaw_mode and len(results) > 1:
+        standard_result, rickshaw_result = results[0], results[1]
+        combined = reconcile_rickshaw_detections(
+            standard_result.detections, rickshaw_result.detections
+        )
+        sources = [
+            (
+                detection,
+                rickshaw_result.model_name
+                if detection.class_name == "rickshaw"
+                else standard_result.model_name,
+            )
+            for detection in combined
+        ]
+    else:
+        sources = [
+            (detection, result.model_name)
+            for result in results
+            for detection in result.detections
+        ]
+    for detection, model_name in sources:
+        category = live_panel.traffic_category(
+            detection.class_name, rickshaw_enabled=rickshaw_mode
+        )
+        if category is None:
+            continue
+        counts[category] += 1
+        detections.append((category, detection, model_name))
+    detections.sort(key=lambda item: item[1].confidence, reverse=True)
+
+    with st.container(border=True):
+        st.markdown("#### Traffic panel")
+        st.caption(
+            "Static image detections for review; direction and crossings are not "
+            "available from a still image. These detections are not an evaluation."
+        )
+        st.metric("Vehicles detected", sum(counts.values()))
+        columns = st.columns(3)
+        for index, (category, count) in enumerate(counts.items()):
+            red, green, blue = config.CLASS_COLORS_RGB.get(
+                category, config.DEFAULT_COLOR_RGB
+            )
+            with columns[index % len(columns)]:
+                st.markdown(
+                    f'<span style="display:inline-block;width:10px;height:10px;'
+                    f'border-radius:50%;background:rgb({red},{green},{blue});'
+                    f'margin-right:8px"></span><strong>{category.title()}</strong>',
+                    unsafe_allow_html=True,
+                )
+                st.metric(f"{category.title()} detections", count)
+                st.caption("Inbound — · Outbound —")
+
+        st.markdown("**Detected vehicles**")
+        if not detections:
+            st.caption("No supported vehicle detections to display.")
+        for category, detection, model_name in detections[:50]:
+            crop = live_panel.detection_thumbnail(image_bgr, detection.xyxy)
+            with st.container(border=True):
+                thumb_col, detail_col = st.columns([1, 3])
+                if crop is not None:
+                    rgb_crop = _to_rgb(crop)
+                    thumb_col.image(rgb_crop, width=96)
+                    with thumb_col.expander("Enlarge"):
+                        st.image(rgb_crop, width="stretch")
+                detail_col.markdown(f"**{category.title()}**")
+                detail_col.caption(
+                    f"Confidence {detection.confidence:.2f} · Source model {model_name}"
+                )
 
 
 def _weights_sha256(model_name: str) -> str | None:
@@ -430,7 +516,14 @@ def _render_zone_analysis(
     }:
         primary_name = "YOLOv8n"
     model_detections = {primary_name: result.detections}
-    comparison_models = get_comparison_detectors()
+    enabled_names = {
+        config.MODEL_REGISTRY[key].display_name
+        for key in load_enabled_pipeline_model_keys()
+    }
+    comparison_models = [
+        model for model in get_comparison_detectors()
+        if model.name in enabled_names
+    ]
     for model in comparison_models:
         if model.name == primary_name:
             continue
@@ -534,7 +627,14 @@ def render(
         candidates = [preferred]
         fallback_models = get_comparison_detectors()
         preferred_names = {preferred.name}
-        candidates.extend(model for model in fallback_models if model.name not in preferred_names)
+        enabled_names = {
+            config.MODEL_REGISTRY[key].display_name
+            for key in load_enabled_pipeline_model_keys()
+        }
+        candidates.extend(
+            model for model in fallback_models
+            if model.name in enabled_names and model.name not in preferred_names
+        )
         result, fallback_failures = _count_with_pretrained_fallback(
             image_bgr, candidates, selected_classes, confidence_threshold
         )
@@ -602,12 +702,14 @@ def render(
     )
 
     if get_finetuned_detector is None:
+        _render_static_traffic_panel(image_bgr, [result], rickshaw_mode=False)
         return
     if not st.toggle(
         "Rickshaw aware mode (fine tuned)",
         value=False,
         help="Runs a separate one-class rickshaw detector; it does not change pretrained counts or reliability signals.",
     ):
+        _render_static_traffic_panel(image_bgr, [result], rickshaw_mode=False)
         return
 
     try:
@@ -655,6 +757,7 @@ def render(
             "may be missing or corrupt. The pretrained counts above remain available; "
             "check the model file or turn the optional mode off."
         )
+        _render_static_traffic_panel(image_bgr, [result], rickshaw_mode=False)
         return
 
     evaluation_n = summary.get("evaluation_first_pass_n")
@@ -678,5 +781,8 @@ def render(
         _to_rgb(annotate.annotate(image_bgr, fine_result.detections)),
         caption="Fine-tuned rickshaw detections (separate from pretrained results)",
         width="stretch",
+    )
+    _render_static_traffic_panel(
+        image_bgr, [result, fine_result], rickshaw_mode=True
     )
     _render_downloads(fine_result, f"finetuned_{uploaded_file.name}")

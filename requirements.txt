@@ -1,6 +1,11 @@
 # TrafficLens runtime and test dependencies.
-# Version floors only; pip resolves the newest compatible release.
+# The plate stack is pinned because its model adapter and defaults are part of the interface.
 ultralytics>=8.2.0
+fast-alpr[onnx]==0.4.0
+fast-plate-ocr==1.1.0
+open-image-models==0.5.1
+onnxruntime==1.32.0
+pytesseract==0.3.13
 # Floor set by the width="stretch" API used in app/ui; the older
 # use_container_width argument is deprecated and past its removal date.
 streamlit>=1.52.0

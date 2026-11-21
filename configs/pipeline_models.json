@@ -1,0 +1,11 @@
+{
+  "enabled_models": [
+    "yolov8n",
+    "yolov8s"
+  ],
+  "rickshaw_model": "yolov8n-rickshaw-finetuned",
+  "rickshaw_model_enabled": true,
+  "excluded_models": [
+    "rtdetr-l"
+  ]
+}
