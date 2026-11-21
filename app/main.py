@@ -25,7 +25,129 @@ from app.ui import evaluation_tab, history_tab, image_tab, reliability_tab, vide
 from core import config, detector
 from core.detector import YoloDetector
 
-st.set_page_config(page_title="TrafficLens", page_icon="TL", layout="wide")
+st.set_page_config(page_title="TrafficLens", page_icon="🚦", layout="wide")
+
+
+def _inject_ui_styles() -> None:
+    """Apply the shared visual system across every dashboard tab."""
+    st.markdown(
+        """
+        <style>
+        :root {
+            --tl-amber: #f5a623;
+            --tl-amber-soft: rgba(245, 166, 35, 0.12);
+            --tl-border: rgba(233, 238, 245, 0.12);
+        }
+        [data-testid="stAppViewContainer"] > .main {
+            background:
+                radial-gradient(circle at 85% -10%, rgba(245, 166, 35, 0.08), transparent 28rem),
+                var(--background-color);
+        }
+        [data-testid="stMainBlockContainer"] {
+            max-width: 1180px;
+            padding-top: 1.5rem;
+            padding-bottom: 3rem;
+        }
+        [data-testid="stSidebar"] {
+            border-right: 1px solid var(--tl-border);
+        }
+        [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
+            padding-top: 1.25rem;
+        }
+        [data-testid="stSidebar"] h2 {
+            letter-spacing: 0.02em;
+        }
+        [data-testid="stSidebar"] [data-testid="stExpander"] {
+            border: 1px solid var(--tl-border);
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.02);
+        }
+        [data-testid="stMetric"] {
+            border: 1px solid var(--tl-border);
+            border-radius: 12px;
+            padding: 14px 16px;
+            background: rgba(255, 255, 255, 0.025);
+            box-shadow: 0 8px 24px rgba(3, 10, 20, 0.12);
+        }
+        [data-testid="stMetricLabel"] {
+            color: rgba(233, 238, 245, 0.72);
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 0.055em;
+        }
+        [data-testid="stMetricValue"] {
+            color: #ffffff;
+            font-weight: 700;
+        }
+        [data-baseweb="tab-list"] {
+            gap: 0.35rem;
+            border-bottom: 1px solid var(--tl-border);
+            margin-bottom: 1rem;
+        }
+        [data-baseweb="tab"] {
+            border-radius: 8px 8px 0 0;
+            padding: 0.65rem 1rem;
+        }
+        [data-baseweb="tab"][aria-selected="true"] {
+            color: var(--tl-amber) !important;
+            border-bottom-color: var(--tl-amber) !important;
+        }
+        [data-testid="stButton"] button,
+        [data-testid="stDownloadButton"] button {
+            border-radius: 9px;
+            border: 1px solid var(--tl-border);
+            font-weight: 650;
+        }
+        [data-testid="stButton"] button[kind="primary"] {
+            background: var(--tl-amber);
+            color: #1b2430;
+            border-color: var(--tl-amber);
+        }
+        [data-testid="stFileUploader"] section {
+            border: 1px dashed rgba(245, 166, 35, 0.38);
+            border-radius: 12px;
+        }
+        [data-testid="stImage"] {
+            border-radius: 12px;
+            overflow: hidden;
+        }
+        [data-testid="stDataFrame"] {
+            border: 1px solid var(--tl-border);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        [data-testid="stAlert"] {
+            border-radius: 10px;
+        }
+        .tl-brand-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 0 0 0.5rem 0;
+        }
+        .tl-brand-mark {
+            width: 42px;
+            height: 42px;
+            display: grid;
+            place-items: center;
+            border-radius: 12px;
+            color: #1b2430;
+            background: var(--tl-amber);
+            font-size: 18px;
+            font-weight: 800;
+            box-shadow: 0 8px 20px rgba(245, 166, 35, 0.18);
+        }
+        .tl-brand-text {
+            color: var(--tl-amber);
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 @st.cache_resource(show_spinner="Loading the YOLOv8n model on first use")
@@ -48,6 +170,12 @@ def get_reliability_detectors() -> list:
 
 def _render_sidebar():
     """Draw the sidebar controls and return the current selections."""
+    st.sidebar.markdown(
+        '<div class="tl-brand-row"><div class="tl-brand-mark">TL</div>'
+        '<div><div class="tl-brand-text">TrafficLens</div>'
+        '<strong>Analysis console</strong></div></div>',
+        unsafe_allow_html=True,
+    )
     st.sidebar.header("Input")
     accepted = ", ".join(extension.lstrip(".").upper() for extension in config.ALLOWED_EXTENSIONS)
     limit_mb = config.MAX_UPLOAD_BYTES // (1024 * 1024)
@@ -183,6 +311,7 @@ def _render_pilot_context() -> None:
 
 def main() -> None:
     """Assemble the full dashboard."""
+    _inject_ui_styles()
     st.title("TrafficLens")
     st.caption("Image counts and experimental video crossings, with honest limits.")
     _render_pilot_context()

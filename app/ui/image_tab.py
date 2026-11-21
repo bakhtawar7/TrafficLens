@@ -507,7 +507,11 @@ def render(
         get_comparison_detectors: Callable returning standard-mode model detectors.
     """
     if uploaded_file is None:
-        st.info("Upload a JPG, JPEG, PNG, or WEBP image in the sidebar to begin counting.")
+        st.markdown("### Start with an image")
+        empty = st.container(border=True)
+        with empty:
+            st.info("Upload a JPG, JPEG, PNG, or WEBP image in the sidebar to begin counting.")
+            st.caption("Choose vehicle classes and a confidence threshold, then TrafficLens will create an annotated result.")
         return
 
     if not selected_classes:
@@ -552,6 +556,7 @@ def render(
     if result.total_count == 0:
         st.info("0 vehicles detected for the selected classes at this confidence threshold.")
 
+    st.markdown("### Detection overview")
     left, right = st.columns(2)
     with left:
         st.markdown("**Original image**")

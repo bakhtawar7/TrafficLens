@@ -78,6 +78,7 @@ def _render_labeller_agreement(summary: dict) -> None:
 
 def render() -> None:
     """Render the Evaluation tab, or the placeholder when no evaluation exists."""
+    st.markdown("### Benchmark evaluation")
     table_path = config.EVALUATION_TABLE_CSV
     if not table_path.exists():
         planned_panel(

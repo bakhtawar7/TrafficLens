@@ -294,6 +294,7 @@ def render(uploaded_file, selected_classes, confidence_threshold, sliced, get_de
         sliced: When true, every model runs inside the sliced inference wrapper.
         get_detectors: Callable returning the cached list of registry detectors.
     """
+    st.markdown("### Model reliability")
     st.markdown(
         "This tab compares the detectors with each other on your image. Every number "
         "here is **measured from the models**: it shows how far they differ, and says "
