@@ -9,6 +9,11 @@ error predictor and needs-review decision are now available as an offline, scene
 evaluation workflow. The SQLite run-history store and blind, append-only user correction
 loop are available.
 
+The default pipeline is configured in `configs/pipeline_models.json` and currently enables
+YOLOv8n and YOLOv8s. Their size difference exposes sensitivity to model capacity, not
+architectural independence. RT-DETR-L remains registered, but is excluded by owner decision;
+see [`model_exclusion.md`](model_exclusion.md).
+
 ## Pipeline diagram
 
 The same diagram is available as `docs/architecture.mmd` for tools that render Mermaid from
@@ -30,7 +35,7 @@ flowchart LR
         HIST[Run history<br/>local SQLite]
     end
     subgraph IMPLEMENTED[Implemented]
-        VID[Video tracking ByteTrack<br/>implemented]
+        VID[Video tracking ByteTrack<br/>live right panel and presentation renderer]
         REV[Blind correction queue<br/>append-only user counts]
     end
 
@@ -56,7 +61,7 @@ flowchart LR
 | Stage | Status | Purpose | Where it lives |
 | --- | --- | --- | --- |
 | Ingest | Built | Validate the upload and decode it into an image array. | `core/validation.py` |
-| Detect | Built | Run any registry model, filter classes, apply the threshold, produce counts. | `core/detector.py`, `core/counting.py` |
+| Detect | Built | Run enabled default-pipeline models, filter classes, apply the threshold, produce counts. RT-DETR-L remains available in the registry but is excluded by owner decision. | `core/config.py`, `core/detector.py`, `core/counting.py` |
 | Fine-tuned rickshaw mode | Pilot | Optional one-class detector in Image tab; does not enter pretrained reliability or baseline evaluation flows. | `core/config.py`, `core/finetuned.py`, `app/ui/image_tab.py` |
 | Sliced inference | Built | Run a detector on overlapping tiles and merge duplicates with class-aware NMS. | `core/detector.SlicedDetector` |
 | Reliability (sweep and agreement) | Built | Sweep thresholds from one run and measure agreement between models. | `core/reliability.py`, `app/ui/reliability_tab.py` |
@@ -64,7 +69,7 @@ flowchart LR
 | Evaluation | Built | Score cached counts against human ground truth, development subset excluded. | `core/evaluation.py`, `app/ui/evaluation_tab.py` |
 | History | Built | Deduplicated local SQLite image-run log with model results and reliability metadata. | `core/history.py`, `app/ui/history_tab.py` |
 | Learned error predictor | Built; real-data validation gated | Predict audited absolute count error from inference-only features with scene-grouped cross-validation. | `core/predictor.py`, `scripts/run_predictor.py` |
-| Video tracking | Built; not evaluated | Count line crossings across an uploaded clip with ByteTrack. | `core/video_counting.py`, `app/ui/video_tab.py` |
+| Video tracking and live panel | Built; demonstration only | Track line crossings, stream a 68/32 video-and-panel view, and render a source-rate composite. | `core/video_counting.py`, `core/live_panel.py`, `app/ui/video_tab.py` |
 | Decide | Built | Flag the highest-predicted-error quarter for review and report scene-bootstrap metrics. | `core/predictor.py` |
 | Review | Built | Blind, append-only user corrections with reveal and descriptive comparison. | `core/history.py`, `app/ui/history_tab.py` |
 | Export | Built | Serialise a run to JSON and CSV for download. | `core/export.py` |
@@ -84,13 +89,17 @@ core/
   predictor.py    scene-grouped error prediction, bootstrap metrics, and review flags
   history.py      versioned local SQLite history, idempotent writes, and export queries
   annotate.py     boxes and readable labels via supervision
+  visuals.py      presentation-only class colors shared by image annotations and overlays
   export.py       JSON payload, CSV row, export file names
   dataset.py      archive parsing, ground truth mapping, tagging, test set selection
   curation.py     cleaning, condition tagging, and the seeded stratified test set build
 app/
-  main.py         sidebar (upload, classes, threshold, sliced toggle), tabs, cached detectors
-  ui/             one renderer per tab; Image, Reliability, Evaluation, and History are live,
-                  Video is implemented
+  main.py         collapsed-by-default shared settings, tabs, cached detectors, theme loader
+  ui/
+    theme.css     shared dashboard palette, cards, focus, and responsive presentation
+    theme.py      one-time stylesheet loader
+    components.py reusable stat, class, vehicle, banner, status, and plate presentation
+    *_tab.py      one renderer per tab; UI helpers do not change processing behavior
 scripts/
   clean_dataset.py     drop unreadable, unannotated, and near duplicate archive images
   tag_dataset.py       quartile condition cut offs, pinned before any sampling
@@ -102,6 +111,8 @@ scripts/
   run_predictor.py     evaluate error prediction after audited-label readiness checks
 docs/
   metrics.md      every formula, so each reported number is reproducible
+  design/         supplied visual references and their sample-value disclaimer
+  wireframe.md     screen layouts and shared visual system
 ```
 
 ## Design rules
@@ -115,5 +126,9 @@ docs/
 * The agreement and range formulas are defined once in `core/reliability.py` and
   `core/evaluation.py` and documented in `docs/metrics.md`; the UI renders those values and
   never recomputes a metric inline.
+* Default comparisons, evaluation, and exports read the enabled model list. With two YOLO
+  sizes, cross-family agreement is undefined and H2 is not testable with the current models.
 * The offline predictor and its review flags live in `core/predictor.py`; a future dashboard
   integration can render these results without reimplementing model or metric logic.
+* Presentation colors and reusable Streamlit components live outside detector,
+  configuration, and evaluation logic; styling does not change results or persisted data.

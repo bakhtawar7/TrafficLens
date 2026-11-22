@@ -30,7 +30,9 @@ counts stay defensible only inside those bounds until manual labels settle
 which model is accurate.
 
 The module also computes the two agreement measures behind hypothesis H2 for
-every model pair and aggregates them within family and across families:
+every supplied enabled-model pair and aggregates them within family and across
+families. The current default pipeline contains two YOLO models, so cross-family
+aggregates are undefined and H2 is not testable with the current models:
 
 * Count disagreement, per class: ``d_c = |a_c - b_c| / (a_c + b_c)``, defined
   as ``0`` when both counts are ``0``, and reported overall as the mean of

@@ -191,7 +191,7 @@ def _pilot_model_rows(
 ) -> dict[str, dict[str, Any]]:
     """Summarize each model on its own available cached, labelled images."""
     reports: dict[str, dict[str, Any]] = {}
-    for model in config.PRETRAINED_MODEL_KEYS:
+    for model in config.load_enabled_model_keys():
         pairs: list[tuple[int, int]] = []
         clusters: list[str] = []
         for item in sorted(item_ids):
@@ -286,7 +286,7 @@ def _build_pilot_summary(
 
     model_names = {
         model: config.MODEL_REGISTRY[model].display_name
-        for model in config.PRETRAINED_MODEL_KEYS
+        for model in config.load_enabled_model_keys()
     }
     standard_tables = []
     for model, report in main_rows.items():
@@ -331,7 +331,7 @@ def _build_pilot_summary(
             item for item in sorted(labelled_eval)
             if predicate(labels[item]["pass1"]["rickshaw"])
         ]
-        for model in config.PRETRAINED_MODEL_KEYS:
+        for model in config.load_enabled_model_keys():
             errors = []
             for item in items:
                 detections = cache.get((item, model, "standard"))
@@ -398,31 +398,31 @@ def _build_pilot_summary(
 
     common_items = [
         item for item in sorted(labelled_eval)
-        if all((item, model, "standard") in cache for model in config.PRETRAINED_MODEL_KEYS)
+        if all((item, model, "standard") in cache for model in config.load_enabled_model_keys())
     ]
     disagreement: dict[int, float] = {}
     true_errors: dict[int, float] = {}
     for item in common_items:
         by_model = {
             model_names[model]: cache[(item, model, "standard")]
-            for model in config.PRETRAINED_MODEL_KEYS
+            for model in config.load_enabled_model_keys()
         }
         family_by_name = {
             model_names[model]: config.MODEL_REGISTRY[model].family
-            for model in config.PRETRAINED_MODEL_KEYS
+            for model in config.load_enabled_model_keys()
         }
         agreement = reliability.build_reliability_report(
             by_model, family_by_name, config.DEFAULT_CONFIDENCE
         )
-        cross = agreement.cross_family
-        if cross is None:
+        signal = agreement.cross_family or agreement.within_family
+        if signal is None:
             continue
-        disagreement[item] = cross.count_disagreement
+        disagreement[item] = signal.count_disagreement
         totals = [
             evaluation.covered_total(counting.count_by_class(
                 cache[(item, model, "standard")], list(config.TARGET_CLASS_NAMES)
             ))
-            for model in config.PRETRAINED_MODEL_KEYS
+            for model in config.load_enabled_model_keys()
         ]
         truth = evaluation.covered_total(labels[item]["pass1"])
         true_errors[item] = abs(statistics.median(totals) - truth)
@@ -457,8 +457,12 @@ def _build_pilot_summary(
     conditions_table = "\n".join(
         f"| {tag} | {count} |" for tag, count in sorted(condition_counts.items())
     ) or "| none | 0 |"
-    h1_h2 = (
+    h1_status = (
         f"Not tested: {len(labelled_eval)} audited evaluation images, minimum 30 required."
+    )
+    h2_status = (
+        "Not testable with the current models: both enabled models are in one "
+        "architecture family."
     )
     consistency_text = (
         f"n={consistency['n']}, mean absolute covered difference "
@@ -471,7 +475,7 @@ def _build_pilot_summary(
     )
     markdown = f"""# Week 3 Pilot Evaluation
 
-Pilot analysis using first-pass counts as the pre-registered reference. Frozen settings SHA-256: `{frozen['settings_sha256']}`. Existing cached detections only; no inference or tuning was run, and the predictor was not run. There are {len(labelled_eval)} audited evaluation first-pass images; standard-cache coverage varies by model, as shown below. {len(labelled_eval) - len(common_items)} evaluation images lack a complete standard cache across all three models.
+Pilot analysis using first-pass counts as the pre-registered reference. Frozen settings SHA-256: `{frozen['settings_sha256']}`. Pipeline models SHA-256: `{hashlib.sha256(config.PIPELINE_MODELS_JSON.read_bytes()).hexdigest()}`. Existing matching cache entries only; no inference or tuning was run, and the predictor was not run. There are {len(labelled_eval)} audited evaluation first-pass images; standard-cache coverage varies by model, as shown below. {len(labelled_eval) - len(common_items)} evaluation images lack a complete standard cache across all {len(config.load_enabled_model_keys())} enabled models.
 
 ## Main evaluation results
 
@@ -511,8 +515,8 @@ Separate descriptive results; development images are not pooled with evaluation 
 
 ## Hypotheses
 
-- H1: {h1_h2}
-- H2: {h1_h2}
+- H1: {h1_status}
+- H2: {h2_status}
 - H3: Descriptive only. Signed covered error (model covered total minus first-pass covered total) grouped by first-pass rickshaw count:
 
 | Rickshaw group | Model | n images | Mean signed covered error |
@@ -524,7 +528,7 @@ This is not a confusion analysis; the models have no rickshaw class.
 
 ## Needs-review flag
 
-{flag_text}
+{flag_text} The current inputs are limited to within-family agreement and image/detection features; cross-family agreement is not available.
 """
     aggregate = {
         "labelled_evaluation": len(labelled_eval),
@@ -573,7 +577,7 @@ def _run_pilot(args: argparse.Namespace) -> int:
     print(f"Wrote pilot report: {output}")
     print(
         f"Pilot sample: {aggregate['labelled_evaluation']} audited evaluation images; "
-        f"{aggregate['common_cached_evaluation']} have all three standard model caches."
+        f"{aggregate['common_cached_evaluation']} have all enabled standard model caches."
     )
     for model, report in aggregate["main"].items():
         stats = report["stats"]
@@ -689,7 +693,7 @@ def _load_matching_cache(path: Path, settings_hash: str) -> dict[tuple[str, str,
             item = dataset.normalise_item_id(str(record.get("image", "")).split("_")[0])
             model = str(record.get("model", ""))
             mode = str(record.get("mode", ""))
-            if item and model in config.PRETRAINED_MODEL_KEYS and mode in {"standard", "sliced"}:
+            if item and model in config.load_enabled_model_keys() and mode in {"standard", "sliced"}:
                 cache[(item, model, mode)] = record
     return cache
 
@@ -758,7 +762,7 @@ def create_failure_gallery(
     arms = [("Dataset boxes (source annotations)", None, DATASET_COLOR)]
     arms.extend(
         (config.MODEL_REGISTRY[key].display_name, (key, "standard"), STANDARD_COLORS[key])
-        for key in config.PRETRAINED_MODEL_KEYS
+        for key in config.load_enabled_model_keys()
     )
     arms.append((f"{config.MODEL_REGISTRY[config.DEFAULT_MODEL_NAME].display_name} sliced",
                  (config.DEFAULT_MODEL_NAME, "sliced"), SLICED_COLOR))
@@ -958,7 +962,7 @@ def create_pilot_failure_cases(
     model_counts: dict[str, dict[int, dict[str, int]]] = {}
     model_mae: dict[str, float] = {}
     model_sample_size: dict[str, int] = {}
-    for model in config.PRETRAINED_MODEL_KEYS:
+    for model in config.load_enabled_model_keys():
         item_counts: dict[int, dict[str, int]] = {}
         for item in labelled_ids:
             path = image_paths.get(dataset.format_item_id(item))
@@ -1025,7 +1029,7 @@ def create_pilot_failure_cases(
     for item in labelled_ids:
         totals = [
             sum(model_counts[model][item].values())
-            for model in config.PRETRAINED_MODEL_KEYS
+            for model in config.load_enabled_model_keys()
             if item in model_counts[model]
         ]
         if len(totals) >= 2:
@@ -1134,7 +1138,7 @@ def create_pilot_failure_cases(
                 palette["dataset"] if item_id in dataset_boxes else (90, 90, 90),
             ),
         ]
-        for model in config.PRETRAINED_MODEL_KEYS:
+        for model in config.load_enabled_model_keys():
             detections = valid_entries.get((item, model))
             if detections is None:
                 footer.append((
@@ -1178,7 +1182,7 @@ def create_pilot_failure_cases(
             "labels": labels_for_item,
             "models": counts_for_item,
             "missing_models": [
-                model for model in config.PRETRAINED_MODEL_KEYS
+                model for model in config.load_enabled_model_keys()
                 if model not in counts_for_item
             ],
             "error_selected": item_id in error_ids,
@@ -1209,7 +1213,7 @@ def create_pilot_failure_cases(
             selection_reasons.append("model disagreement")
         model_text = "<br>".join(
             model_vector(model, record["models"].get(model))
-            for model in config.PRETRAINED_MODEL_KEYS
+            for model in config.load_enabled_model_keys()
         )
         table_rows.append(
             f"| {record['item_id']} | {', '.join(record['tags']) or 'none'} | "
@@ -1236,7 +1240,7 @@ Causes are judgments from viewing the images and are **unconfirmed** until the l
 
 ## Important overlay limitations
 
-The available cache has incomplete RT-DETR-L results for selected images; figures mark missing entries rather than generating detections. The source annotation files do not match the selected image copies byte-for-byte, so source boxes are not drawn because their alignment cannot be verified. Each figure states this explicitly. Audited labels and all available model counts are displayed for reference.
+The available cache may be incomplete for selected enabled models; figures mark missing entries rather than generating detections. The source annotation files do not match the selected image copies byte-for-byte, so source boxes are not drawn because their alignment cannot be verified. Each figure states this explicitly. Audited labels and all available enabled-model counts are displayed for reference.
 
 ## Selected images
 
@@ -1337,8 +1341,12 @@ def write_week3_summary(
         else ("not supported" if h1["reject"] else "supported")
     )
     h2_status = (
-        "inconclusive" if "reject" not in h2
-        else ("not supported" if h2["reject"] else "supported")
+        str(h2["verdict"])
+        if h2.get("testable") is False
+        else (
+            "inconclusive" if "reject" not in h2 or h2.get("reject") is None
+            else ("not supported" if h2["reject"] else "supported")
+        )
     )
 
     distant_rows = [

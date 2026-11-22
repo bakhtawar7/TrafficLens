@@ -21,6 +21,12 @@ more of the worst inputs than the baseline at the same budget.
 
 ## H2. Cross architecture disagreement correlates with error more than within family disagreement
 
+**Status: not testable with the current models.** The default pipeline enables YOLOv8n and
+YOLOv8s only. They are different model sizes in one architecture family; there is no
+cross-family pair to compare. Cross-family disagreement is therefore undefined, not zero.
+RT-DETR-L remains in the registry and was evaluated in the pilot, but is excluded from the
+default pipeline by the owner decision documented in [model_exclusion.md](model_exclusion.md).
+
 *Claim.* Disagreement between different model families, for example YOLOv8n against RT-DETR-L,
 is a stronger signal of counting error than disagreement within the same family, for example
 YOLOv8n against YOLOv8s.

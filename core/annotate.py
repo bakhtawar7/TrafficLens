@@ -10,20 +10,23 @@ import cv2
 import numpy as np
 import supervision as sv
 
-from . import config
 from .detector import Detection
+from .visuals import CLASS_COLORS_RGB, DEFAULT_COLOR_RGB, class_color_rgb
 
 # Ordered class names define the colour palette indices.
-_PALETTE_NAMES: list[str] = list(config.CLASS_COLORS_RGB.keys())
-_PALETTE_RGB: list[tuple[int, int, int]] = [
-    config.CLASS_COLORS_RGB[name] for name in _PALETTE_NAMES
-] + [config.DEFAULT_COLOR_RGB]
+_PALETTE_NAMES: list[str] = list(CLASS_COLORS_RGB)
+_PALETTE_RGB: list[tuple[int, int, int]] = list(CLASS_COLORS_RGB.values()) + [
+    DEFAULT_COLOR_RGB
+]
 
 
 def _color_index(class_name: str) -> int:
     """Palette index for a class name, falling back to the default colour."""
-    if class_name in _PALETTE_NAMES:
-        return _PALETTE_NAMES.index(class_name)
+    normalized = class_name.casefold().replace("_", " ").strip()
+    if normalized == "loader rickshaw":
+        normalized = "rickshaw"
+    if normalized in _PALETTE_NAMES:
+        return _PALETTE_NAMES.index(normalized)
     return len(_PALETTE_NAMES)
 
 
@@ -87,11 +90,7 @@ def _draw_label(image: np.ndarray, detection: Detection) -> None:
     """Draw one readable label with a coloured background onto ``image`` in place."""
     x_min, y_min = int(detection.xyxy[0]), int(detection.xyxy[1])
     text = f"{detection.class_name} {detection.confidence:.2f}"
-    color_rgb = (
-        config.CLASS_COLORS_RGB[detection.class_name]
-        if detection.class_name in config.CLASS_COLORS_RGB
-        else config.DEFAULT_COLOR_RGB
-    )
+    color_rgb = class_color_rgb(detection.class_name)
     background = _rgb_to_bgr(color_rgb)
     text_color = _contrasting_text_color(color_rgb)
 

@@ -293,7 +293,8 @@ def test_pilot_keeps_development_results_separate_and_never_runs_predictor(
     assert aggregate["development"]["yolov8n"]["stats"]["mae"] == 9
     assert "Development set: settings were tuned here, results are optimistic" in report
     assert "H1: Not tested: 10 audited evaluation images, minimum 30 required." in report
-    assert "H2: Not tested: 10 audited evaluation images, minimum 30 required." in report
+    assert "H2: Not testable with the current models" in report
+    assert "both enabled models are in one architecture family" in report
     assert "predictor" in report.lower() and "not run" in report.lower()
     assert "supported" not in report.lower()
 

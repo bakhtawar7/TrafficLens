@@ -19,10 +19,12 @@ import pytest
 
 from core import config
 from core.detector import Detection
+from core.plates import PlateDetection, PlateOCR
 from core.video_counting import (
     VideoProcessingError,
     _create_bytetrack,
     benchmark_quality_presets,
+    crossing_csv_with_source_note,
     draw_line_on_frame,
     file_content_hash,
     list_sample_clips,
@@ -70,6 +72,38 @@ class CrossingDetector:
         return found
 
 
+class LargeCrossingDetector:
+    """Detect one large green vehicle for the synthetic plate-pipeline case."""
+
+    name = "large-crossing"
+
+    def detect(self, image, confidence_threshold, *, input_size=None, nms_iou=None):
+        mask = (image[:, :, 1] > 200) & (image[:, :, 2] < 50)
+        ys, xs = np.where(mask)
+        if not xs.size:
+            return []
+        return [
+            Detection(
+                2,
+                "car",
+                0.9,
+                (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())),
+            )
+        ]
+
+
+class SyntheticPlateReader:
+    def __init__(self):
+        self.find_calls = 0
+
+    def find_plates(self, vehicle_crop):
+        self.find_calls += 1
+        return (PlateDetection((10, 10, 90, 30), 0.9),)
+
+    def read_text(self, plate_crop):
+        return PlateOCR("SYNTH42", 0.9)
+
+
 class SyntheticTracker:
     """Deterministic tracker: assigns fixed IDs per class."""
 
@@ -110,6 +144,20 @@ def _write_crossing_video(path: Path, *, fourcc: str = "mp4v", ext: str = ".mp4"
     return full
 
 
+def _write_large_plate_video(path: Path) -> Path:
+    full = path.with_suffix(".mp4")
+    writer = cv2.VideoWriter(
+        str(full), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (320, 240)
+    )
+    assert writer.isOpened()
+    for y in range(25, 145, 10):
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        cv2.rectangle(frame, (40, y), (200, y + 70), (0, 255, 0), -1)
+        writer.write(frame)
+    writer.release()
+    return full
+
+
 def _write_provenance(path: Path, filename: str = "synthetic.mp4") -> None:
     with path.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(
@@ -141,6 +189,22 @@ def test_corrupt_file_is_rejected(tmp_path):
     p = tmp_path / "corrupt.mp4"
     p.write_bytes(b"\x00\x01\x02\x03" * 256)
     with pytest.raises(VideoProcessingError, match="[Cc]orrupt|[Cc]ould not open|[Nn]o readable"):
+        validate_video_file(p)
+
+
+def test_unsupported_codec_error_includes_h264_conversion_command(tmp_path, monkeypatch):
+    p = tmp_path / "unsupported.mp4"
+    p.write_bytes(b"synthetic codec payload")
+
+    class UnopenableCapture:
+        def isOpened(self):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *_args, **_kwargs: UnopenableCapture())
+    with pytest.raises(VideoProcessingError, match="libx264"):
         validate_video_file(p)
 
 
@@ -300,6 +364,15 @@ def test_replacing_upload_releases_old_source_and_cached_frame_data(monkeypatch)
     first_path = first["path"]
     state[video_tab._KEY_CACHE] = {"first": (object(), b"video", b"csv")}
     state[video_tab._KEY_PARAMS] = {"path": first_path}
+    old_run = {
+        "result": {
+            "feed_events": [{"plate_text": "SYNTH42", "plate_crop": np.ones((4, 8, 3))}],
+        },
+        "latest": (np.ones((4, 8, 3)), {"plate_text": "SYNTH42"}),
+        "video_bytes": b"composite",
+        "csv_bytes": b"crossings",
+    }
+    state[video_tab._KEY_RUN] = old_run
 
     second = video_tab._prepare_uploaded_source(Uploaded("second.mp4", b"second"))
 
@@ -307,6 +380,8 @@ def test_replacing_upload_releases_old_source_and_cached_frame_data(monkeypatch)
     assert second["path"].exists()
     assert state[video_tab._KEY_CACHE] == {}
     assert video_tab._KEY_PARAMS not in state
+    assert old_run["result"] is None
+    assert old_run["latest"] is None
     video_tab._release_prepared_source()
     assert not second["path"].exists()
 
@@ -437,6 +512,8 @@ def test_live_worker_output_temp_file_is_deleted_after_processing_exception(monk
         raise VideoProcessingError("synthetic worker failure")
 
     monkeypatch.setattr(video_tab, "process_video_upload", fail_processing)
+    source_temporary = tempfile.TemporaryDirectory(prefix="trafficlens_upload_test_")
+    source_directory = Path(source_temporary.name)
     run = video_tab._start_live_run({
         "cache_key": "synthetic",
         "path": Path("not-read.mp4"),
@@ -449,6 +526,7 @@ def test_live_worker_output_temp_file_is_deleted_after_processing_exception(monk
         "inbound_label": "Inbound",
         "outbound_label": "Outbound",
         "source_note": "",
+        "source_temporary": source_temporary,
         "trail_length": 12,
         "trails_enabled": True,
         "max_dimension": None,
@@ -462,6 +540,7 @@ def test_live_worker_output_temp_file_is_deleted_after_processing_exception(monk
     assert not run["thread"].is_alive()
     assert run["error"] == "VideoProcessingError: synthetic worker failure"
     assert not output_directory.exists()
+    assert not source_directory.exists()
 
 
 def test_upload_crossing_csv_has_extended_columns(tmp_path):
@@ -482,6 +561,65 @@ def test_upload_crossing_csv_has_extended_columns(tmp_path):
         assert "time_s" in row
         assert "direction" in row
         assert "class" in row
+
+
+def test_video_plate_pipeline_is_opt_in_and_export_and_burn_are_separate(tmp_path):
+    video = _write_large_plate_video(tmp_path / "large")
+    outputs = {}
+    variants = (
+        ("off", None, False, False, 1),
+        ("masked", SyntheticPlateReader(), False, False, 2),
+        ("full", SyntheticPlateReader(), True, True, 1),
+    )
+    for name, reader, include_text, burn_full, interval in variants:
+        output_video = tmp_path / f"{name}.mp4"
+        output_csv = tmp_path / f"{name}.csv"
+        result = process_video_upload(
+            video,
+            output_video,
+            output_csv,
+            LargeCrossingDetector(),
+            (0, 100),
+            (319, 100),
+            tracker_factory=SyntheticTracker,
+            live_view=True,
+            plate_reader=reader,
+            plate_every_n_frames=interval,
+            include_plate_text_in_exports=include_text,
+            burn_plates_into_video=burn_full,
+        )
+        rows = list(csv.DictReader(output_csv.open(encoding="utf-8", newline="")))
+        outputs[name] = (result, output_video, rows)
+
+    off_result, _, off_rows = outputs["off"]
+    masked_result, _, masked_rows = outputs["masked"]
+    full_result, _, full_rows = outputs["full"]
+    assert (off_result.inbound, off_result.outbound) == (1, 0)
+    assert (masked_result.plates_read, masked_result.plates_not_legible) == (1, 0)
+    assert off_rows and "plate_text" not in off_rows[0]
+    assert masked_rows and "plate_text" not in masked_rows[0]
+    assert full_rows[0]["plate_text"] == "SYNTH42"
+    assert masked_result.feed_events[0]["plate_display"] == "SY...42"
+    assert full_result.feed_events[0]["plate_display"] == "SYNTH42"
+    assert outputs["masked"][0].plates_read == 1
+    assert next(item[1] for item in variants if item[0] == "masked").find_calls == 1
+    assert "plate_crop" not in full_rows[0]
+
+    def last_panel_frame(path):
+        capture = cv2.VideoCapture(str(path))
+        frame = None
+        while capture.isOpened():
+            ok, current = capture.read()
+            if not ok:
+                break
+            frame = current
+        capture.release()
+        assert frame is not None
+        return frame[:, 320:]
+
+    masked_panel = last_panel_frame(outputs["masked"][1])
+    full_panel = last_panel_frame(outputs["full"][1])
+    assert np.any(masked_panel != full_panel)
 
 
 def test_sample_clip_still_requires_provenance(tmp_path):
@@ -520,6 +658,27 @@ def test_crossing_counts_in_multiple_formats(tmp_path, fourcc, ext):
         tracker_factory=SyntheticTracker,
     )
     assert result.frames_processed == 20
+    assert (result.inbound, result.outbound) == (1, 1)
+
+
+def test_crossing_counts_in_webm_when_local_writer_and_decoder_support_it(tmp_path):
+    path = tmp_path / "probe.webm"
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"VP80"), 10.0, (160, 120)
+    )
+    if not writer.isOpened():
+        writer.release()
+        pytest.skip("OpenCV has no WebM/VP8 encoder on this machine")
+    writer.release()
+    video = _write_crossing_video(tmp_path / "webm", fourcc="VP80", ext=".webm")
+    try:
+        result = process_video_upload(
+            video, tmp_path / "webm_out.mp4", tmp_path / "webm.csv",
+            CrossingDetector(), (0, 60), (159, 60),
+            tracker_factory=SyntheticTracker,
+        )
+    except VideoProcessingError as error:
+        pytest.skip(f"OpenCV cannot decode its synthetic WebM output: {error}")
     assert (result.inbound, result.outbound) == (1, 1)
 
 
@@ -669,6 +828,20 @@ def test_source_note_is_stored_in_result(tmp_path):
         source_note="CC0-1.0 own footage",
     )
     assert result.source_note == "CC0-1.0 own footage"
+    rows = list(csv.DictReader(out_csv.open(encoding="utf-8", newline="")))
+    assert len(rows) == 1
+    assert rows[0]["record_type"] == "run_metadata"
+    assert rows[0]["source_note"] == "CC0-1.0 own footage"
+
+
+def test_crossing_csv_source_note_replaces_cached_note_without_reprocessing():
+    original = b"track_id,frame,time_s,direction,class\n7,12,1.2,Inbound,car\n"
+    rewritten = crossing_csv_with_source_note(original, "source note")
+    rows = list(csv.DictReader(rewritten.decode("utf-8").splitlines()))
+    assert len(rows) == 1
+    assert rows[0]["record_type"] == "crossing"
+    assert rows[0]["track_id"] == "7"
+    assert rows[0]["source_note"] == "source note"
 
 
 # ---------------------------------------------------------------------------
@@ -791,8 +964,8 @@ def test_zero_frame_video_raises_clear_error(tmp_path):
 # 17. Streamlit app test: upload flow (no model weights needed)
 # ---------------------------------------------------------------------------
 
-def test_video_tab_upload_renders_without_exception():
-    """The Video tab must render without crashing when no file is uploaded."""
+def test_video_tab_upload_renders_note_and_notice_on_synthetic_upload(tmp_path, monkeypatch):
+    """The Video tab should validate a synthetic upload and show its source-note controls."""
     try:
         from streamlit.testing.v1 import AppTest
     except ImportError:
@@ -801,16 +974,27 @@ def test_video_tab_upload_renders_without_exception():
     ROOT = Path(__file__).resolve().parent.parent
     APP_ENTRY = str(ROOT / "app" / "main.py")
     import tempfile as _tf
-    import os
-
+    monkeypatch.setattr(config, "DATABASE_URL", None)
+    monkeypatch.setattr(config, "HISTORY_DB", tmp_path / "history.db")
     at = AppTest.from_file(APP_ENTRY, default_timeout=120)
-    # Patch config paths to isolate
-    import core.config as cc
     with _tf.TemporaryDirectory() as td:
         td_path = Path(td)
         at.session_state["_monkeypatch_history_db"] = str(td_path / "history.db")
         at.run()
         assert not at.exception
-        # Video tab must show the honesty text — now in st.markdown, not st.warning
         all_text = [m.value for m in at.markdown]
         assert any("demonstration" in t.lower() for t in all_text)
+        video = _write_crossing_video(tmp_path / "apptest")
+        uploader = next(item for item in at.file_uploader if item.label == "Upload video")
+        uploader.upload(video.name, video.read_bytes(), "video/mp4")
+        at.run()
+        assert not at.exception
+        notice = (
+            "Your video is processed on this computer and is not kept after processing. "
+            "You are responsible for having the right to use it."
+        )
+        assert any(notice in item.value for item in at.info)
+        assert any(
+            item.label == "Source or licence note (optional)"
+            for item in at.text_input
+        )

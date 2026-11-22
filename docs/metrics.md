@@ -70,9 +70,10 @@ Three different ranges are reported; they are not interchangeable.
   thresholds. Computed in `sweep_detector`.
 * Report `full_range` = `(min, max)` of `total_count` across every model and every threshold
   together. Computed in `sweep_all`.
-* Benchmark / Evaluation `Count Range` = `min`-`max` of the three standard model totals at a
+* Benchmark / Evaluation `Count Range` = `min`-`max` of the enabled standard model totals at a
   single confidence, and the same spread on the Reliability tab (metrics "Lowest / Highest
-  model total" and "Count range"). Computed in `core/evaluation.build_rows` and
+  model total" and "Count range"). The default pipeline currently enables YOLOv8n and
+  YOLOv8s. Computed in `core/evaluation.build_rows` and
   `app/ui/reliability_tab._render_counts`.
 
 ## Agreement measures for H2 (`core/reliability.py`)
@@ -117,8 +118,9 @@ box_agreement = 2 * matches / (n_a + n_b)
 
 This symmetric F1 form lies in `[0, 1]`: identical sets score `1`, disjoint sets of the same
 size score `0`. Two empty sets are defined as `1`; one empty and one non-empty set are `0`.
-The Reliability tab reports the mean of `box_agreement` over the three model pairs as its
-agreement column.
+The Reliability tab reports the mean of `box_agreement` over the pairs in the enabled
+pipeline as its agreement column. With the current two-model pipeline, this is the single
+YOLOv8n/YOLOv8s pair.
 
 ### Family aggregation
 
@@ -131,7 +133,14 @@ and `cross` otherwise.
   (`n < s < m < l < x`, from the last character of the display name). With the current
   registry this is YOLOv8s.
 * `cross_family` = mean of each measure over the cross-family pairs that contain `best_yolo`.
-  `None` when there is no YOLO model or no other-family model.
+  `None` when there is no YOLO model or no other-family model. The current default pipeline
+  contains one family, so the interface says "not available (single family)" and JSON
+  exports store `null`; neither represents zero agreement.
+
+H2 compares cross-family disagreement with within-family disagreement. It is **not testable
+with the current models** because only one family is enabled. Two YOLO sizes expose
+sensitivity to model capacity; they do not provide architectural independence. See
+[`model_exclusion.md`](model_exclusion.md) for the owner decision and pilot evidence.
 
 ## Ground truth targets (`core/evaluation.py`)
 
@@ -311,16 +320,19 @@ Over items labelled in both the first and second pass and outside the developmen
 ## Label free reliability features (`core/features.py`)
 
 Features that may predict counting error, computed from inference time information
-only: the cached standard-mode detections of all three registry models and the image
+only: the cached standard-mode detections of enabled pipeline models and the image
 pixels. `scripts/build_features.py` never opens `LABELS.csv`, `annotation_counts.csv`,
 or any dataset annotation, so the table exists before labelling and cannot leak a
-label into a feature. The cache is read at the lowest sweep threshold (0.15);
-confidence, agreement, and geometry features then filter at `DEFAULT_CONFIDENCE`
-(0.25), while threshold sensitivity uses the full low-threshold list. The table covers
-every cached image, development subset included, because no label is involved.
+label into a feature. Confidence, agreement, and geometry features filter at
+`DEFAULT_CONFIDENCE` (0.25). Threshold sensitivity uses the full low-threshold list
+only when the cache entry includes detections from the sweep floor (0.15). The table
+covers every cached image, development subset included, because no label is involved.
 
 Undefined values are `None` (empty CSV cells), never a fabricated zero. An empty
 detection set has no mean confidence but an honestly zero sensitivity and density.
+If a cache entry was inferred above the lowest sweep threshold, lower-confidence
+boxes are unavailable. For that model and item, threshold sensitivity is undefined
+and is written as an empty cell rather than calculated from an incomplete sweep.
 
 ### Confidence (per model)
 
@@ -353,10 +365,11 @@ threshold choice carries a large error bar.
 ### Agreement (pairs and families)
 
 Exactly the H2 measures defined above, computed at the default confidence:
-`box_agreement` and `count_disagreement` for each of the three model pairs, plus
-`within_family` (mean over the same-family pair, YOLOv8n vs YOLOv8s) and
-`cross_family` (mean over the cross-family pairs containing `best_yolo`, currently
-YOLOv8s vs RT-DETR-L). A missing model leaves its pairs and any aggregate without
+`box_agreement` and `count_disagreement` for each enabled model pair, plus
+`within_family` (currently the YOLOv8n/YOLOv8s pair) and
+`cross_family` (mean over cross-family pairs containing `best_yolo`). The current
+pipeline is a single family, so `cross_family` is `None` and H2 is not testable with
+the current models. A missing model leaves its pairs and any aggregate without
 pairs as `None`. Why it may predict error: independently trained models rarely fail
 the same way, so low agreement flags an image where at least one model is likely
 wrong (hypothesis H2).

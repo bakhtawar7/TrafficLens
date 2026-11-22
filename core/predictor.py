@@ -28,7 +28,7 @@ H1_FLAG_FRACTION = 0.20
 
 MODEL_NAMES = ("ridge", "gradient_boosted", "mean_confidence", "training_mean")
 CONFIDENCE_COLUMNS = tuple(
-    f"{key}_mean_confidence" for key in config.PRETRAINED_MODEL_KEYS
+    f"{key}_mean_confidence" for key in config.load_enabled_model_keys()
 )
 
 
@@ -603,15 +603,22 @@ def evaluate_rows(
                 "rule": "support only if Spearman improvement is >=0.1 with a scene-bootstrap interval excluding zero and the learned model captures more worst-20% images at the same budget",
             },
             "H2": {
+                "verdict": (
+                    "not testable with the current models"
+                    if not valid_h2.any() else "testable"
+                ),
+                "testable": bool(valid_h2.any()),
                 "correlation": "Spearman on held-out joined items",
                 "cross_family_disagreement_vs_error": cross_rho,
                 "within_family_disagreement_vs_error": within_rho,
                 "cross_minus_within_spearman": h2_difference,
-                "reject": not (
-                    h2_difference["estimate"] is not None
-                    and h2_difference["estimate"] > 0
-                    and h2_difference["low"] is not None
-                    and h2_difference["low"] > 0
+                "reject": (
+                    None if not valid_h2.any() else not (
+                        h2_difference["estimate"] is not None
+                        and h2_difference["estimate"] > 0
+                        and h2_difference["low"] is not None
+                        and h2_difference["low"] > 0
+                    )
                 ),
                 "rule": "support only if cross-family correlation is higher and the scene-bootstrap interval for the difference excludes zero",
             },

@@ -21,6 +21,7 @@ filelock==4.2.4
 fonttools==4.68.0
 fast-alpr==0.4.0
 fast-plate-ocr==1.1.0
+flatbuffers==25.12.19
 fsspec==2026.9.0
 h11==0.16.0
 httpcore==1.0.9
@@ -63,6 +64,7 @@ pyparsing==3.3.3
 pytest==9.2.0
 pytesseract==0.3.13
 python-dateutil==3.0.0
+python-dotenv==1.2.4
 python-multipart==0.0.32
 PyYAML==6.0.3
 referencing==0.37.0

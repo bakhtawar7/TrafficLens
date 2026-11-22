@@ -21,133 +21,21 @@ if str(ROOT) not in sys.path:
 import streamlit as st
 
 from core import dataset, evaluation
-from app.ui import evaluation_tab, history_tab, image_tab, reliability_tab, video_tab
+from app.ui import evaluation_tab, history_tab, image_tab, reliability_tab, theme, video_tab
 from core import config, detector
 from core.detector import YoloDetector
 
-st.set_page_config(page_title="TrafficLens", page_icon="🚦", layout="wide")
+st.set_page_config(
+    page_title="TrafficLens",
+    page_icon=None,
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
 
 def _inject_ui_styles() -> None:
     """Apply the shared visual system across every dashboard tab."""
-    st.markdown(
-        """
-        <style>
-        :root {
-            --tl-amber: #f5a623;
-            --tl-amber-soft: rgba(245, 166, 35, 0.12);
-            --tl-border: rgba(233, 238, 245, 0.12);
-        }
-        [data-testid="stAppViewContainer"] > .main {
-            background:
-                radial-gradient(circle at 85% -10%, rgba(245, 166, 35, 0.08), transparent 28rem),
-                var(--background-color);
-        }
-        [data-testid="stMainBlockContainer"] {
-            max-width: 1180px;
-            padding-top: 1.5rem;
-            padding-bottom: 3rem;
-        }
-        [data-testid="stSidebar"] {
-            border-right: 1px solid var(--tl-border);
-        }
-        [data-testid="stSidebar"] [data-testid="stSidebarContent"] {
-            padding-top: 1.25rem;
-        }
-        [data-testid="stSidebar"] h2 {
-            letter-spacing: 0.02em;
-        }
-        [data-testid="stSidebar"] [data-testid="stExpander"] {
-            border: 1px solid var(--tl-border);
-            border-radius: 10px;
-            background: rgba(255, 255, 255, 0.02);
-        }
-        [data-testid="stMetric"] {
-            border: 1px solid var(--tl-border);
-            border-radius: 12px;
-            padding: 14px 16px;
-            background: rgba(255, 255, 255, 0.025);
-            box-shadow: 0 8px 24px rgba(3, 10, 20, 0.12);
-        }
-        [data-testid="stMetricLabel"] {
-            color: rgba(233, 238, 245, 0.72);
-            font-size: 0.78rem;
-            text-transform: uppercase;
-            letter-spacing: 0.055em;
-        }
-        [data-testid="stMetricValue"] {
-            color: #ffffff;
-            font-weight: 700;
-        }
-        [data-baseweb="tab-list"] {
-            gap: 0.35rem;
-            border-bottom: 1px solid var(--tl-border);
-            margin-bottom: 1rem;
-        }
-        [data-baseweb="tab"] {
-            border-radius: 8px 8px 0 0;
-            padding: 0.65rem 1rem;
-        }
-        [data-baseweb="tab"][aria-selected="true"] {
-            color: var(--tl-amber) !important;
-            border-bottom-color: var(--tl-amber) !important;
-        }
-        [data-testid="stButton"] button,
-        [data-testid="stDownloadButton"] button {
-            border-radius: 9px;
-            border: 1px solid var(--tl-border);
-            font-weight: 650;
-        }
-        [data-testid="stButton"] button[kind="primary"] {
-            background: var(--tl-amber);
-            color: #1b2430;
-            border-color: var(--tl-amber);
-        }
-        [data-testid="stFileUploader"] section {
-            border: 1px dashed rgba(245, 166, 35, 0.38);
-            border-radius: 12px;
-        }
-        [data-testid="stImage"] {
-            border-radius: 12px;
-            overflow: hidden;
-        }
-        [data-testid="stDataFrame"] {
-            border: 1px solid var(--tl-border);
-            border-radius: 10px;
-            overflow: hidden;
-        }
-        [data-testid="stAlert"] {
-            border-radius: 10px;
-        }
-        .tl-brand-row {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin: 0 0 0.5rem 0;
-        }
-        .tl-brand-mark {
-            width: 42px;
-            height: 42px;
-            display: grid;
-            place-items: center;
-            border-radius: 12px;
-            color: #1b2430;
-            background: var(--tl-amber);
-            font-size: 18px;
-            font-weight: 800;
-            box-shadow: 0 8px 20px rgba(245, 166, 35, 0.18);
-        }
-        .tl-brand-text {
-            color: var(--tl-amber);
-            font-size: 0.72rem;
-            font-weight: 700;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+    theme.inject_theme()
 
 
 @st.cache_resource(show_spinner="Loading the YOLOv8n model on first use")
@@ -164,8 +52,11 @@ def get_finetuned_detector():
 
 @st.cache_resource(show_spinner="Loading the comparison models on first use")
 def get_reliability_detectors() -> list:
-    """Return one cached detector per registered model for the Reliability tab."""
-    return [detector.build_detector(key) for key in config.PRETRAINED_MODEL_KEYS]
+    """Return one cached detector per enabled default-pipeline model."""
+    return [
+        detector.build_detector(key)
+        for key in config.load_enabled_model_keys()
+    ]
 
 
 def _render_sidebar():
@@ -207,6 +98,36 @@ def _render_sidebar():
             "the duplicates instead of one full-frame pass."
         ),
     )
+    read_number_plates = st.sidebar.toggle(
+        "Read number plates (Image tab)",
+        value=False,
+        key="read_number_plates",
+        help="Image-tab plate reading runs only on the image you select.",
+    )
+    st.session_state["read_number_plates_enabled"] = read_number_plates
+    if read_number_plates:
+        from core.plates import tesseract_status
+
+        st.sidebar.info(
+            "Plate reading is for footage you have the right to use. Plates can "
+            "identify people. Results stay on this computer."
+        )
+        st.sidebar.selectbox(
+            "Plate display mode",
+            ("Masked", "Full"),
+            index=0,
+            key="plate_display_mode",
+            help="Full text is shown locally only.",
+        )
+        st.sidebar.checkbox(
+            "Include plate text in exports",
+            value=False,
+            key="include_plate_text_in_exports",
+        )
+        st.sidebar.caption(tesseract_status())
+    else:
+        st.session_state["plate_display_mode"] = "Masked"
+        st.session_state["include_plate_text_in_exports"] = False
     return uploaded_file, selected_classes, confidence_threshold, sliced
 
 
@@ -229,15 +150,35 @@ def _render_limitations() -> None:
                     "overlapping images are excluded from its evaluation.",
                     "* Video tracking may assign duplicate or switched IDs, especially during "
                     "occlusion; video crossing totals can therefore be wrong.",
+                    "* Plate reading is opt-in and runs locally only on media the user uploads "
+                    "or selects. It uses no lookups, watchlists, registries, or cross-run "
+                    "vehicle matching; plate text is limited to the current run.",
+                    "* Plate reading needs frontal or rear views at sufficient resolution and "
+                    "fails on distant, top-down, blurred, or night footage. Default models "
+                    "were built for other regions' plates and may misread local formats and "
+                    "scripts. A displayed plate may be wrong, is not evidence of identity, "
+                    "and must only be read with permission. The enlarged picture shows only "
+                    "what the camera captured and is blurry when the plate is small.",
+                    "* Video plate reading defaults on only when both local models are "
+                    "available; it can be disabled in Video Options. Plate text and crops "
+                    "remain in memory. CSV/JSON text and composite-video crops/text are "
+                    "omitted unless their separate export options are enabled. The Mask "
+                    "plates switch controls the live panel and any newly rendered composite.",
                     "* Video results are a demonstration, not an evaluation, and carry no "
                     "count guarantee. No provenance row is required for uploaded clips; "
                     "sample clips in data/samples/video/ still require PROVENANCE.csv.",
+                    "* Uploaded video files use temporary storage for processing. History "
+                    "stores only the filename, content hash, and optional source/licence note, "
+                    "never the video bytes.",
                     "* Results come from pretrained models applied to public Dhaka road "
                     "imagery; model outputs are not ground truth.",
                     "* Some dataset labels and annotation-referenced analyses are provisional "
                     "and unverified.",
                     "* Reliability signals are measured, but are not shown to predict error "
                     "unless the evaluation demonstrates that relationship.",
+                    "* Only models from one architecture family are compared, so agreement "
+                    "between them is weaker evidence of reliability than agreement across "
+                    "families.",
                 ]
             )
         )

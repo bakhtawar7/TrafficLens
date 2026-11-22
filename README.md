@@ -32,7 +32,7 @@ real-world accuracy evaluation or has complete production validation.
 | Quartile condition tagging with cut offs pinned before sampling | Built |
 | Seeded stratified test set build with audit overlays and sampling plan | Built |
 | Dashboard shell with custom theme | Built |
-| Model registry, three pretrained detectors (YOLOv8n, YOLOv8s, RT-DETR-L) | Built |
+| Model registry (YOLOv8n, YOLOv8s enabled; RT-DETR-L retained but excluded) | Built |
 | Optional one-class fine-tuned rickshaw pilot, isolated from pretrained counts | Built |
 | Sliced (tiled) inference with class-aware merge | Built |
 | H2 agreement measures (count disagreement, class-aware box agreement) | Built |
@@ -58,8 +58,14 @@ real-world accuracy evaluation or has complete production validation.
 | Video: H.264 re-encode via ffmpeg when available, mp4v fallback | Built |
 | Video: result cache by content hash and settings | Built |
 | Video: partial result on stop | Built |
+| Video: responsive live video and right-side traffic panel | Built |
+| Video: presentation render at source frame rate | Built |
+| Opt-in local number-plate reading for uploaded/selected media | Built |
+| Plate-reading privacy controls and export opt-ins | Built |
+| Synthetic-only plate-check pilot script | Built |
 | Learned error predictor and reliability score | Built |
 | Needs review flag | Built |
+| Shared navy-and-amber interface theme and responsive dashboard cards | Built |
 
 ## Installation
 
@@ -77,9 +83,15 @@ pip install -r requirements.txt
 ```
 
 The pretrained weights download automatically on first use and are cached in the project
-directory: `yolov8n.pt` and `yolov8s.pt` for the YOLO detectors and `rtdetr-l.pt` for
-RT-DETR-L. They are excluded from version control by `.gitignore`. The dashboard uses
-YOLOv8n; the comparison and benchmark scripts exercise all three.
+directory: `yolov8n.pt` and `yolov8s.pt` for the enabled YOLO detectors and `rtdetr-l.pt`
+for the retained RT-DETR-L implementation. They are excluded from version control by
+`.gitignore`. The default comparison and benchmark use the two enabled YOLO sizes.
+
+The two sizes expose sensitivity to model capacity; they do not provide architectural
+independence. RT-DETR-L was evaluated and excluded by the owner decision because of its
+pilot count results and sparse cache coverage. The pilot does not show a significant
+difference that can be generalized beyond the small samples. See [`docs/model_exclusion.md`](docs/model_exclusion.md) for the aggregate
+evidence, archived outputs, and consequences.
 
 ## Running the app
 
@@ -95,11 +107,58 @@ result, the counts, and the export downloads. The off-by-default **Rickshaw awar
 (fine tuned)** toggle runs the separate one-class pilot; it uses a distinct rickshaw box
 colour and exports its model name and weights hash. It cannot detect the other vehicle
 classes and does not change pretrained counts, ranges, agreement scores, or flags.
+The dashboard uses a shared navy-and-amber visual theme; the Video tab presents its live
+video beside the traffic panel. The design references and annotated screen layouts are in
+[`docs/design/`](docs/design/) and [`docs/wireframe.md`](docs/wireframe.md).
 The History tab stores run metadata, filenames, hashes, counts, and comparison signals;
 it never stores image bytes. By default, history is stored in the ignored local
 `data/history.db`. When `DATABASE_URL` is configured, the same history interface uses
 PostgreSQL instead. See `docs/database_schema.md` for the schema. History is not ground
 truth.
+
+## Optional local plate reading
+
+The Image tab's **Read number plates** sidebar toggle is off by default. In the Video
+tab, plate reading defaults on when both local plate models are available and can be
+turned off in **Options**. Video panel text is full on screen until **Mask plates** is
+enabled. Plate inference runs only on an image or video the user uploads or selects.
+Media and recognized plate text are processed locally; the app does not send footage or OCR
+requests to a remote service, perform lookups, use watchlists or registries, or match a
+vehicle across videos or sessions. The default ONNX models are downloaded from their
+maintainers on first use and cached outside the repository; model download traffic
+contains no user footage. Plate text is held only for the current run.
+
+The pinned adapter stack is FastALPR 0.4.0, fast-plate-ocr 1.1.0,
+open-image-models 0.5.1, and ONNX Runtime 1.32.0. Their upstream project licenses are
+MIT; the operator authorized proceeding on the assumption that the default model
+artifacts are licensed for this use. The installed package metadata does not declare
+artifact-specific terms, so verify those terms for any deployment or redistribution.
+Attribution and SHA-256 hashes for the default detector, OCR model, and OCR config are
+recorded in [configs/plate_model_hashes.json](configs/plate_model_hashes.json). Default
+models are `yolo-v9-t-384-license-plate-end2end` from
+[Open Image Models](https://github.com/ankandrew/open-image-models) and
+`cct-xs-v2-global-model` from
+[fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr), called through
+[FastALPR](https://github.com/ankandrew/fast-alpr). The plate-format list starts empty
+in `configs/plate_formats.json`.
+
+The Image tab defaults to masked display. The Video panel defaults to full display when
+plate reading is available; **Mask plates** immediately masks on-screen text and crops.
+Crossing CSV and summary JSON omit plate text unless **Include plate text in exports**
+is selected. Plate crops and text are omitted from composite video unless
+**Burn plates into the exported video** is selected; the video follows the current mask.
+Plate images and text are never written to history. Tesseract is optional; the interface
+reports whether its executable and Python wrapper are installed.
+
+The pre-registered reader samples tracked vehicles at most once per five source frames,
+only within an approach band around the counting line or for the configured window
+after a crossing, and only above the minimum vehicle size. It skips undersized or
+unusable crops, keeps at most eight readings per track, and stops after a confident
+read. A plate must be at least 60 pixels wide and have combined detector/OCR confidence
+of at least 0.5. Unqualified readings are never shown as text; the panel records not
+detected, too small, or low confidence. These settings are fixed defaults, not tuned
+on evaluation images. The enlarged picture shows only what the camera captured and is
+blurry when the plate is small. See [the schedule and local timing notes](docs/plate_performance.md).
 
 ## Project structure
 
@@ -112,15 +171,16 @@ trafficlens/
                   curation, reliability (sweep and agreement), evaluation, settings
                   provenance, development read guard, label free features, config
   configs/        Reviewed class mapping, quartile tag cut offs, sampling plan (seed,
-                  subsets), default model settings
+                  subsets), default settings, and plate model metadata
   data/           Test set media (the 75 curated images are versioned), inventory and logs
-  docs/           Problem statement, hypotheses, protocol, architecture, wireframe
+  docs/           Problem statement, hypotheses, protocol, architecture, wireframe,
+                  design references, plate privacy and pilot-check instructions
   results/        Generated artefacts (curation log, overlays, audit sheet, raw detection
                   cache, evaluation table, summary, feature table); untracked
   scripts/        Indexing, cleaning, tagging, test set build, expansion and checks, tag
                   proposals, review sheets, blind labelling app (label_app), detector
                   comparison (run_detectors), benchmark runner (run_benchmark), feature
-                  table (build_features)
+                  table (build_features), and plate pilot check (check_plates)
   tests/          pytest suite
   .streamlit/     Theme configuration
   requirements.txt
@@ -234,15 +294,16 @@ The pieces are:
   mean absolute and signed error, bias, relative error, and the cluster bootstrap interval)
   so each number is reproducible.
 
-On the dashboard, the Reliability tab shows per model counts, the count range, and both
-agreement values for the uploaded image, with a sidebar toggle to switch the models between
-full-frame and sliced inference; every figure is labelled as measured from the models, with no
-verdict about trust. The Evaluation tab shows the scored table, error by condition as a chart,
+On the dashboard, the Reliability tab shows enabled-model counts, their count range, and
+within-family agreement for the uploaded image, with a sidebar toggle to switch the models
+between full-frame and sliced inference. Cross-family agreement is shown as
+"not available (single family)" and exported as null, not zero. Every figure is labelled as
+measured from the models, with no verdict about trust. The Evaluation tab shows the scored table, error by condition as a chart,
 and the labelling pass agreement when `results/evaluation_table.csv` exists, and keeps its
 placeholder otherwise.
 
 ```powershell
-python scripts/run_detectors.py                     # per-image counts and timings, all three detectors
+python scripts/run_detectors.py                     # per-image counts and timings for enabled models
 python scripts/run_benchmark.py --dev               # cache raw detections for the development subset
 python scripts/run_benchmark.py                     # full test set, standard and sliced modes
 python scripts/run_benchmark.py --settings configs/default_settings.json   # explicit settings file
@@ -269,12 +330,21 @@ statistic and only cached detections can be scored.
 * Occlusion and overlap between vehicles cause undercounting.
 * Night scenes and glare degrade detection quality.
 * Small and distant vehicles are frequently missed.
+* Only models from one architecture family are compared, so agreement between them is weaker evidence of reliability than agreement across families.
 * The pretrained COCO detectors have no rickshaw class and may miss or mislabel local
   vehicle types. The optional one-class fine-tuned rickshaw pilot is separate, cannot
   detect other categories, and is not a validated replacement.
 * Video tracking may assign duplicate or switched IDs. Occlusion can interrupt or merge
   tracks, so virtual-line inbound/outbound counts are not guaranteed to match unique vehicles.
   Video results are outside the evaluation and carry no accuracy claim.
+* The Video tab uses a live left-video/right-panel layout. Streamlit updates are throttled;
+  use **Render presentation video** for a composite at the source frame rate. A mask change
+  requires rendering again before the composite can be previewed or downloaded.
+* Plate reading needs frontal or rear views at sufficient resolution and fails on distant,
+  top-down, blurred, or night footage. Default models were built for other regions' plates
+  and may misread local formats and scripts. A displayed plate may be wrong, is not
+  evidence of identity, and must only be read with permission. The enlarged picture shows
+  only what the camera captured and is blurry when the plate is small.
 * Dashboard counts come from pretrained models and are not yet checked against ground
   truth in the app; `core.evaluation` computes that comparison offline, but its numbers
   are only as good as the human labelling pass they depend on.
@@ -285,20 +355,27 @@ statistic and only cached detections can be scored.
 
 * **Week 1 (delivered):** image counter, exports, validation, dashboard shell,
   documentation, test set scaffold.
-* **Week 2 (delivered):** model registry with three pretrained detectors, warmup and load
+* **Week 2 (delivered):** model registry retaining three pretrained implementations, with
+  YOLOv8n and YOLOv8s enabled in the default pipeline and RT-DETR-L excluded by the owner
+  decision; warmup and load
   timing, threshold sweep, detector comparison, and sliced inference, all behind one
   `Detector` protocol and covered by the test suite; plus the Reliability tab showing per
   model counts, the count range, and the two H2 agreement measures (count disagreement and
   class-aware box agreement) with a sidebar sliced toggle.
-* **Week 3 (delivered):** provenance-gated video counting with a virtual line and ByteTrack is
-  built. The Video tab now accepts direct uploads (mp4, mov, m4v, avi, mkv, webm) without a
-  provenance row; the user accepts responsibility via an in-tab notice. Sample clips stored in
-  `data/samples/video/` still require a PROVENANCE.csv row. The tab provides live line preview
-  with direction naming and presets, a time range, a frame stride, a view check on 3 frames, a
-  stop button for partial results, per-class crossing counts, track and fragment counts, an
-  annotated output video (H.264 via ffmpeg when available, mp4v fallback), a crossing CSV with
-  time and class columns, and a result cache keyed by content hash and settings. Video results
-  are a demonstration and are never part of the evaluation.
+  The two YOLO sizes expose model-capacity sensitivity, not architectural independence.
+  See [`docs/model_exclusion.md`](docs/model_exclusion.md).
+* **Week 3 (delivered):** video counting with a virtual line and ByteTrack is built. The Video
+  tab accepts direct uploads (mp4, mov, m4v, avi, mkv, webm) without a provenance row; the user
+  accepts responsibility via an in-tab notice. Sample clips stored in `data/samples/video/`
+  still require a PROVENANCE.csv row. The tab provides a responsive live video/right-panel
+  view, line presets and direction naming, a time range and frame stride, a three-frame view
+  check, Stop for partial results, an optional source/licence note, per-class crossing counts,
+  track and fragment counts, and a presentation-video render at source frame rate. H.264 is
+  used via ffmpeg when available, with mp4v fallback. A crossing CSV includes time, class,
+  and source-note metadata; results are cached by content hash and settings.
+  History stores video filename, content hash, settings and counts, and the optional note only;
+  video bytes are not stored. Uploaded files are processed on this computer and are not kept
+  after processing. Video results are a demonstration and are never part of the evaluation.
 * **Week 4 (implementation delivered):** stratified test-set build and audit artefacts
   (75 images under the pre-registered cap rule), benchmark runner, ground-truth evaluation
   module, Evaluation tab, blind labelling app, settings provenance, development read guard,

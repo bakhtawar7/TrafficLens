@@ -20,7 +20,7 @@ import streamlit as st
 
 from core import config
 
-from . import planned_panel
+from . import components, planned_panel
 
 
 def _read_summary() -> dict:
@@ -52,10 +52,14 @@ def _render_condition_chart(summary: dict) -> None:
         return
     frame = _condition_frame(condition_mae)
     figure = px.bar(
-        frame, x="Condition", y="MAE", color="Model", barmode="group",
+        frame, x="MAE", y="Condition", color="Model", barmode="group",
+        orientation="h",
         title="Mean absolute error by condition (model count vs ground truth)",
     )
-    figure.update_layout(yaxis_title="Mean absolute error (vehicles)", xaxis_title="Condition tag")
+    figure.update_layout(
+        xaxis_title="Mean absolute error (vehicles)",
+        yaxis_title="Condition tag",
+    )
     st.plotly_chart(figure, width="stretch")
 
 
@@ -93,10 +97,11 @@ def render() -> None:
         )
         return
 
-    st.markdown(
+    components.banner(
         "These figures are measured **against human ground truth** with the development "
         "subset excluded. They come from `core.evaluation`; run the full benchmark and "
-        "the labelling pass to populate them."
+        "the labelling pass to populate them.",
+        "warning",
     )
 
     try:
@@ -117,6 +122,26 @@ def render() -> None:
     if summary.get("warning"):
         st.warning(summary["warning"])
 
-    st.markdown("**Error by condition**")
-    _render_condition_chart(summary)
-    _render_labeller_agreement(summary)
+    st.markdown("**Hypothesis status**")
+    status_columns = st.columns(4)
+    for column, (hypothesis, status) in zip(
+        status_columns,
+        (
+            ("H1", "Not tested"),
+            ("H2", "Not testable"),
+            ("H3", "Descriptive only"),
+            ("H4", "Descriptive only"),
+        ),
+    ):
+        with column:
+            components.status_chip(f"{hypothesis} · {status}", "warning")
+
+    left, right = st.columns(2)
+    with left:
+        with st.container(border=True):
+            st.markdown("**Error by condition**")
+            components.status_chip("Exploratory", "warning")
+            _render_condition_chart(summary)
+    with right:
+        with st.container(border=True):
+            _render_labeller_agreement(summary)

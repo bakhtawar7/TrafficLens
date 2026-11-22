@@ -109,3 +109,8 @@ weights or inference settings. Review starts blind: outputs and the stored count
 are withheld until the reviewer has entered counts and requests reveal. The review queue
 shows flagged runs first; where a run has no validated flag it explicitly uses model
 disagreement (stored count-range width) for ordering, then older runs first.
+
+`video_runs` stores only the uploaded or sample filename, content and settings hashes,
+source/licence note, selected line and time range, partial status, and aggregate tracking
+counts. It does not store video bytes, frames, plate crops, or plate text. Plate history
+fields are restricted to whether plate reading was enabled and the counts read/not legible.

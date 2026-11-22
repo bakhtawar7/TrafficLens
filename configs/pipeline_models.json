@@ -7,5 +7,8 @@
   "rickshaw_model_enabled": true,
   "excluded_models": [
     "rtdetr-l"
-  ]
+  ],
+  "exclusion_reasons": {
+    "rtdetr-l": "Owner decision: exclude RT-DETR-L from the default pipeline because it counts less accurately than the YOLO models; the limited pilot does not establish a significant difference. Keep the implementation and weights loader for auditability."
+  }
 }

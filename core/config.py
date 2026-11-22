@@ -7,6 +7,7 @@ adjust behaviour from a single place.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import os
 
@@ -51,6 +52,23 @@ DEFAULT_SETTINGS_JSON: Path = CONFIGS_DIR / "default_settings.json"
 FINAL_SETTINGS_JSON: Path = CONFIGS_DIR / "final_settings.json"
 FINETUNED_SETTINGS_JSON: Path = CONFIGS_DIR / "finetuned_settings.json"
 FINETUNED_CLASS_MAPPING_JSON: Path = CONFIGS_DIR / "finetuned_class_mapping.json"
+PLATE_FORMATS_JSON: Path = CONFIGS_DIR / "plate_formats.json"
+PLATE_MODEL_HASHES_JSON: Path = CONFIGS_DIR / "plate_model_hashes.json"
+PLATE_DETECTOR_MODEL: str = "yolo-v9-t-384-license-plate-end2end"
+PLATE_OCR_MODEL: str = "cct-xs-v2-global-model"
+PLATE_READING_ENABLED: bool = False
+PLATE_DETECTOR_CONFIDENCE: float = 0.4
+PLATE_MIN_WIDTH_PX: int = 60
+PLATE_MIN_COMBINED_CONFIDENCE: float = 0.5
+PLATE_MAX_READINGS_PER_TRACK: int = 8
+PLATE_EVERY_N_FRAMES: int = 5
+PLATE_MIN_VEHICLE_WIDTH_PX: int = 120
+PLATE_MIN_VEHICLE_HEIGHT_PX: int = 60
+PLATE_APPROACH_BAND_PX: int = 120
+PLATE_POST_CROSSING_WINDOW_S: float = 1.5
+PLATE_LINE_BAND_FRACTION: float = 0.12
+PLATE_LINE_BAND_MIN_PX: int = 48
+PLATE_ZOOM_WIDTH_PX: int = 260
 FINETUNED_MODEL_WEIGHTS: Path = (
     PROJECT_ROOT
     / "runs"
@@ -167,12 +185,15 @@ class ModelSpec:
     finetuned: bool = False
     weights_sha256: str | None = None
     training_data_note: str | None = None
+    status: str = "enabled"
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
     "yolov8n": ModelSpec("YOLOv8n", "yolo", "yolov8n.pt"),
     "yolov8s": ModelSpec("YOLOv8s", "yolo", "yolov8s.pt"),
-    "rtdetr-l": ModelSpec("RT-DETR-L", "detr", "rtdetr-l.pt"),
+    "rtdetr-l": ModelSpec(
+        "RT-DETR-L", "detr", "rtdetr-l.pt", status="excluded"
+    ),
     FINETUNED_MODEL_KEY: ModelSpec(
         FINETUNED_MODEL_DISPLAY_NAME,
         "yolo",
@@ -185,6 +206,35 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
 PRETRAINED_MODEL_KEYS: tuple[str, ...] = tuple(
     key for key, spec in MODEL_REGISTRY.items() if not spec.finetuned
 )
+
+
+def load_enabled_model_keys(
+    path: Path = PIPELINE_MODELS_JSON,
+) -> tuple[str, ...]:
+    """Load the configured default-pipeline models, excluding retired entries."""
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Could not load enabled model list from {path}: {error}") from error
+    keys = record.get("enabled_models") if isinstance(record, dict) else None
+    if not isinstance(keys, list) or not keys:
+        raise ValueError(f"{path} must contain a non-empty enabled_models list.")
+    if any(not isinstance(key, str) for key in keys):
+        raise ValueError(f"{path} enabled_models must contain unique string keys.")
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"{path} enabled_models must contain unique string keys.")
+    invalid = [
+        key for key in keys
+        if key not in MODEL_REGISTRY
+        or MODEL_REGISTRY[key].finetuned
+        or MODEL_REGISTRY[key].status != "enabled"
+    ]
+    if invalid:
+        raise ValueError(
+            f"{path} enables unknown, fine-tuned, or excluded model(s): "
+            + ", ".join(str(key) for key in invalid)
+        )
+    return tuple(keys)
 
 # ---------------------------------------------------------------------------
 # Sliced (tiled) inference defaults. SlicedDetector cuts an image into

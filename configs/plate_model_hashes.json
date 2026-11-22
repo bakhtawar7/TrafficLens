@@ -1,0 +1,26 @@
+{
+  "license_assumption": "Proceeding on the operator's assumption that the model artifacts are licensed for this use; artifact-specific terms were not independently verified.",
+  "models": [
+    {
+      "role": "plate detector",
+      "library": "open-image-models==0.5.1",
+      "model": "yolo-v9-t-384-license-plate-end2end",
+      "source": "https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-384-license-plates-end2end.onnx",
+      "sha256": "888397B96D761C89DB40BC9C305838E8652660F5E282C2CADEBBE8D2951A77A8"
+    },
+    {
+      "role": "plate OCR",
+      "library": "fast-plate-ocr==1.1.0",
+      "model": "cct-xs-v2-global-model",
+      "source": "https://github.com/ankandrew/fast-plate-ocr/releases/download/arg-plates/cct_xs_v2_global.onnx",
+      "sha256": "8031AFB5FDC6B4D80462C9D542F1284EBD2CFDDF5DBACD62609848D7E2855F44"
+    },
+    {
+      "role": "plate OCR config",
+      "library": "fast-plate-ocr==1.1.0",
+      "model": "cct-xs-v2-global-model",
+      "source": "https://github.com/ankandrew/fast-plate-ocr/releases/download/arg-plates/cct_xs_v2_global_plate_config.yaml",
+      "sha256": "0335C74A305173BB6F393EFED0FDE03CADEAA0B649ED8E19F431016D8232D0A6"
+    }
+  ]
+}

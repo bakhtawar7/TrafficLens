@@ -11,6 +11,8 @@ import streamlit as st
 
 from core import config, history, validation
 
+from . import components
+
 
 def _render_run_detail(run: dict) -> None:
     st.markdown("#### Run details")
@@ -310,7 +312,10 @@ def _render_review_queue() -> None:
             for name in config.LABEL_CLASS_NAMES
         }
         note = st.text_input("Review note (optional)")
-        reveal = st.form_submit_button("Reveal model results for comparison")
+        reveal = st.form_submit_button(
+            "Reveal model results for comparison",
+            type="primary",
+        )
     if reveal:
         st.session_state[draft_key] = {
             "reviewer": reviewer,
@@ -360,19 +365,22 @@ def _render_review_queue() -> None:
 def render() -> None:
     """Render run history and the blind human review loop."""
     st.markdown("### History and review")
-    st.caption(
+    components.banner(
         "Results are a pilot on Dhaka imagery. Reference counts are human counts; "
         "consistency is summarized as a mean absolute pass difference of 1.62 vehicles "
         "(95% scene interval 0.67–2.46; 13 paired images, 7 scenes). The optional "
-        "fine-tuned model is separate, with its own evaluation and contamination status."
+        "fine-tuned model is separate, with its own evaluation and contamination status.",
+        "warning",
     )
     st.caption(
         "Local history stores uploaded filenames, image hashes, settings hashes, counts, "
         "and reliability metadata. Image bytes are never stored."
     )
     st.caption(f"Database file: `{config.HISTORY_DB.name}`")
-    browse_tab, review_tab = st.tabs(["Run history", "Human review"])
-    with browse_tab:
-        _render_history_browser()
-    with review_tab:
-        _render_review_queue()
+    browse_col, review_col = st.columns([0.6, 0.4])
+    with browse_col:
+        with st.container(border=True):
+            _render_history_browser()
+    with review_col:
+        with st.container(border=True):
+            _render_review_queue()

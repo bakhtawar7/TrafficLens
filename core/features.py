@@ -1,7 +1,7 @@
 """Label free reliability features for one image, from inference time information only.
 
 Every feature here is computed from the cached raw detections (standard mode,
-all registry models) and the image pixels. No label file, annotation count, or
+enabled pipeline models) and the image pixels. No label file, annotation count, or
 dataset annotation is ever read, so the table can be built before any human
 labelling exists and can later be joined against labels without having leaked
 them into the features.
@@ -49,7 +49,7 @@ MID_CONFIDENCE_BAND: tuple[float, float] = (0.25, 0.50)
 #: vehicles, which detectors miss most often.
 SMALL_BOX_AREA_FRACTION: float = 0.001
 
-_MODEL_KEYS: tuple[str, ...] = config.PRETRAINED_MODEL_KEYS
+_MODEL_KEYS: tuple[str, ...] = config.load_enabled_model_keys()
 _DISPLAY_BY_KEY: dict[str, str] = {
     key: config.MODEL_REGISTRY[key].display_name for key in _MODEL_KEYS
 }
@@ -155,7 +155,7 @@ def scene_features(image: np.ndarray | None) -> dict[str, float | None]:
 def geometry_features(
     detections: list[Detection], width: int, height: int
 ) -> dict[str, float | None]:
-    """Box size and density features over pooled detections from every model.
+    """Box size and density features over pooled detections from enabled models.
 
     Each box contributes once per model that reported it; the features describe
     detector output, not unique vehicles. ``median_box_area_fraction`` is the
@@ -238,13 +238,16 @@ def build_feature_table(
     image_paths: dict[int, Path],
     settings_sha256: str,
     confidence: float = config.DEFAULT_CONFIDENCE,
+    inference_thresholds: dict[tuple[int, str], float] | None = None,
 ) -> list[dict[str, Any]]:
     """One row per item that has any standard-mode cache entry, in item order.
 
-    ``cache`` is the detection cache loaded at the lowest sweep threshold (see
-    ``core.evaluation.load_detection_cache``); ``image_paths`` maps item numbers
-    to their test set image files. Items whose image file is missing still get
-    detection features, with the pixel and geometry columns left ``None``.
+    ``cache`` is loaded from standard-mode detections; ``image_paths`` maps item
+    numbers to their test set image files. If a source entry was inferred above
+    the lowest sweep threshold, that model/item's threshold-sensitivity feature
+    is undefined because lower-confidence boxes were not cached. Items whose
+    image file is missing still get detection features, with pixel and geometry
+    columns left ``None``.
     """
     items = sorted({item for item, _model, mode in cache if mode == "standard"})
     rows: list[dict[str, Any]] = []
@@ -258,6 +261,11 @@ def build_feature_table(
         image = dataset.load_image(path) if path is not None else None
         row = {"item_id": dataset.format_item_id(item), "settings_sha256": settings_sha256}
         row.update(image_features(detections_by_model, image, confidence))
+        if inference_thresholds is not None:
+            for key in _MODEL_KEYS:
+                floor = inference_thresholds.get((item, key))
+                if floor is None or floor > min(config.THRESHOLD_SWEEP):
+                    row[f"{key}_threshold_sensitivity"] = None
         rows.append(row)
     return rows
 

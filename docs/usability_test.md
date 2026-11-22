@@ -3,7 +3,7 @@
 TrafficLens — pilot usability evaluation for a first-time user.
 
 Scope: image counting workflow, threshold control, reliability signals, rickshaw-aware mode,
-and the human review loop. Video counting is out of scope for this session.
+video live panel, and the human review loop. Use synthetic or otherwise authorized footage.
 Results are for local improvement only; no personal data is collected.
 
 ---
@@ -53,7 +53,7 @@ Time limit: 3 minutes.
 > it means?
 
 Success criterion: participant reads the min–max range and can say it represents the spread
-across the models or the spread across thresholds.  
+between YOLOv8n and YOLOv8s in the enabled pipeline, not a comparison across architectures.  
 Failure: participant cannot find the range, or describes it as an error bar on accuracy.  
 Time limit: 3 minutes.
 
@@ -63,7 +63,8 @@ Time limit: 3 minutes.
 > What do you think it means in practice?
 
 Success criterion: participant finds the flag status and can say it describes whether the
-run was flagged for review (not a trust verdict).  
+run was flagged for review (not a trust verdict), with inputs limited to within-family
+agreement and image/detection features.  
 Failure: participant cannot find the status, or describes it as a quality score.  
 Time limit: 2 minutes.
 
@@ -79,7 +80,7 @@ Time limit: 2 minutes.
 
 ### Task 6 — Review a flagged run and enter a corrected count
 
-> Click on the History tab, then open the Human review sub-tab. Find the first run in the
+> Click on the History tab. Find the Review queue on the right, and select the first run in the
 > review queue. Enter your own count for the vehicles in that image, then click Reveal to
 > compare it to the model count.
 
@@ -91,11 +92,12 @@ Time limit: 4 minutes.
 ### Task 7 — Upload a video, place the line, and read the totals
 
 > Click on the Video tab. Upload the video called `demo_clip.mp4` from the desktop.
-> Place the counting line horizontally across the middle of the frame using the preset.
-> Click "Process video" and read the inbound and outbound totals.
+> Read the local-processing and permission notice, optionally enter a source/licence note,
+> place the counting line horizontally across the middle of the frame using the preset,
+> click "Start", and read the inbound and outbound totals.
 
 Success criterion: participant uploads the video, selects the horizontal mid-frame preset,
-clicks Process video, and reads the inbound and outbound counts from the metric tiles.  
+clicks Start, and reads the inbound and outbound counts from the live panel.  
 Failure: participant cannot locate the uploader, cannot find the preset, or cannot read the
 totals after processing.  
 Time limit: 4 minutes.
@@ -145,11 +147,16 @@ Task 6 — Review and correction
   Errors observed: _______________________________________________
   Comments: _____________________________________________________
 
-Task 7 — Video upload, line placement, totals
+Task 7 — Video live panel and plate masking
   Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
   Time (seconds): ______
   Errors observed: _______________________________________________
   Comments: _____________________________________________________
+
+  Start a run with an authorized video and place the counting line [ ]
+  Read the count for one vehicle type [ ]
+  Read the latest vehicle's plate or status [ ]
+  Turn on Mask plates and confirm the panel is masked [ ]
 
 Overall observations and quotes:
 ________________________________________________________________

@@ -229,7 +229,7 @@ def test_row_columns_and_values(workspace):
 
     r2 = by_item["tl0002"]
     assert r2["Ground Truth"] == 4
-    assert r2["YOLOv8n"] == r2["YOLOv8s"] == r2["RT-DETR-L"] == 4
+    assert r2["YOLOv8n"] == r2["YOLOv8s"] == 4
     assert r2["Sliced Count"] == 4
     assert r2["Count Range"] == "4-4"
     assert r2["Agreement"] == pytest.approx(1.0)
@@ -311,6 +311,26 @@ def test_summary_warns_below_thirty_and_records_counts(workspace):
     assert counts["development_excluded"] == 1
     assert counts["evaluated"] == 2
     assert counts["missing_detections"] == ["tl0004"]
+
+
+def test_cache_only_recomputation_is_deterministic_and_hashes_pipeline(workspace):
+    kwargs = {
+        "labels_csv": workspace["labels"],
+        "sources_csv": workspace["sources"],
+        "plan_json": workspace["plan"],
+        "detections_jsonl": workspace["dets"],
+        "write": False,
+        "bootstrap_samples": 200,
+    }
+    first = ev.evaluate(**kwargs)
+    second = ev.evaluate(**kwargs)
+
+    assert first == second
+    expected_hash = hashlib.sha256(
+        config.PIPELINE_MODELS_JSON.read_bytes()
+    ).hexdigest()
+    assert first["pipeline_models_sha256"] == expected_hash
+    assert "RT-DETR-L" not in ev.TABLE_COLUMNS
 
 
 def test_evaluate_writes_table_and_summary(workspace):
@@ -546,9 +566,8 @@ def test_evaluate_new_columns_appended_and_summary_enriched(tmp_path):
     )
     with ws["table"].open(encoding="utf-8", newline="") as handle:
         header = list(csv.DictReader(handle).fieldnames)
-    # Existing ten columns keep their names and positions; new ones are appended.
-    assert header[:10] == ["Item", "Condition", "Ground Truth", "YOLOv8n", "YOLOv8s",
-                           "RT-DETR-L", "Sliced Count", "Count Range", "Agreement", "Actual Error"]
+    assert header[:9] == ["Item", "Condition", "Ground Truth", "YOLOv8n", "YOLOv8s",
+                          "Sliced Count", "Count Range", "Agreement", "Actual Error"]
     assert header == list(ev.TABLE_COLUMNS)
 
     covered = summary["model_mae"]["YOLOv8n"]["covered"]
@@ -564,6 +583,11 @@ def test_evaluate_new_columns_appended_and_summary_enriched(tmp_path):
 
     assert summary["settings"]["bootstrap_method"] == "scene-level cluster"
     assert summary["settings"]["exploratory_min_images"] == 15
+    assert summary["cross_family_agreement"] == {
+        "count_disagreement": None,
+        "box_agreement": None,
+        "status": "not available (single family)",
+    }
 
 
 def test_condition_detail_marks_exploratory_and_counts_scenes(tmp_path):

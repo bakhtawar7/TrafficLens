@@ -20,6 +20,8 @@ import streamlit as st
 from core import config, counting, detector, features, history, reliability, reliability_prediction, settings, validation
 from core.reliability import ReliabilityReport
 
+from . import components
+
 PREDICTOR_REPORT_PATH = config.RESULTS_DIR / "predictor_report.json"
 WEEK3_SUMMARY_PATH = config.RESULTS_DIR / "week3_summary.md"
 
@@ -42,7 +44,7 @@ def _run_models(image_bgr, detectors, selected_classes, threshold, sliced):
     tile_settings = frozen.get("sliced_tiles", {})
     for model in detectors:
         model_key = next(
-            (key for key in config.PRETRAINED_MODEL_KEYS
+            (key for key in config.load_enabled_model_keys()
              if config.MODEL_REGISTRY[key].display_name == model.name),
             None,
         )
@@ -102,7 +104,8 @@ def _render_needs_review(feature_row: dict) -> dict:
         PREDICTOR_REPORT_PATH, WEEK3_SUMMARY_PATH
     )
     if configuration is None:
-        st.info(reliability_prediction.UNVALIDATED_MESSAGE)
+        components.banner(reliability_prediction.UNVALIDATED_MESSAGE)
+        components.status_card("Needs review flag", "Not available")
         return {
             "flag_status": "not validated",
             "flag_source": "not validated",
@@ -110,7 +113,8 @@ def _render_needs_review(feature_row: dict) -> dict:
         }
     prediction = reliability_prediction.score_features(feature_row, configuration)
     if prediction is None:
-        st.info(reliability_prediction.UNVALIDATED_MESSAGE)
+        components.banner(reliability_prediction.UNVALIDATED_MESSAGE)
+        components.status_card("Needs review flag", "Not available")
         return {
             "flag_status": "not validated",
             "flag_source": "not validated",
@@ -187,6 +191,10 @@ def _record_reliability_history(
                 "width": int(image_bgr.shape[1]),
                 "height": int(image_bgr.shape[0]),
                 "settings_sha256": setting_hash,
+                "pipeline_models_sha256": hashlib.sha256(
+                    config.PIPELINE_MODELS_JSON.read_bytes()
+                ).hexdigest(),
+                "enabled_models": list(config.load_enabled_model_keys()),
                 "mode": "sliced" if sliced else "standard",
                 "selected_classes": selected_classes,
                 "threshold": threshold,
@@ -222,6 +230,14 @@ def _record_reliability_history(
                     statistics.fmean(item.box_agreement for item in pair_values)
                     if pair_values else None
                 ),
+                "cross_family_agreement_count": (
+                    report.cross_family.count_disagreement
+                    if report.cross_family is not None else None
+                ),
+                "cross_family_agreement_box": (
+                    report.cross_family.box_agreement
+                    if report.cross_family is not None else None
+                ),
                 **flag_record,
             },
         )
@@ -234,15 +250,20 @@ def _record_reliability_history(
 
 def _render_counts(rows: list[dict], selected_classes: list[str]) -> None:
     """Show the per-model count table and the count range across models."""
-    st.markdown("**Per model counts** (measured from the models)")
-    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    with st.container(border=True):
+        st.markdown("**Per model counts** (measured from the models)")
+        st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
     totals = [row["Total"] for row in rows]
     low, high = min(totals), max(totals)
     columns = st.columns(3)
-    columns[0].metric("Lowest model total", low)
-    columns[1].metric("Highest model total", high)
-    columns[2].metric("Count range", f"{low}-{high}")
+    with columns[0]:
+        components.stat_card("Lowest model total", low)
+    with columns[1]:
+        components.stat_card("Highest model total", high)
+    with columns[2]:
+        components.stat_card("Count range", f"{low}-{high}")
+    components.range_bar(low, high)
 
 
 def _render_agreement(report: ReliabilityReport) -> None:
@@ -275,12 +296,31 @@ def _render_agreement(report: ReliabilityReport) -> None:
         (("Within family", report.within_family), ("Cross family", report.cross_family))
     ):
         if agreement is None:
-            columns[index * 2].metric(f"{label}: count disagreement", "n/a")
-            columns[index * 2 + 1].metric(f"{label}: box agreement", "n/a")
+            unavailable = (
+                "not available (single family)"
+                if label == "Cross family" else "n/a"
+            )
+            with columns[index * 2]:
+                components.stat_card(f"{label}: count disagreement", unavailable)
+            with columns[index * 2 + 1]:
+                components.stat_card(f"{label}: box agreement", unavailable)
         else:
-            columns[index * 2].metric(f"{label}: count disagreement", f"{agreement.count_disagreement:.3f}")
-            columns[index * 2 + 1].metric(f"{label}: box agreement", f"{agreement.box_agreement:.3f}")
-    if report.best_yolo is not None:
+            with columns[index * 2]:
+                components.stat_card(
+                    f"{label}: count disagreement",
+                    f"{agreement.count_disagreement:.3f}",
+                )
+            with columns[index * 2 + 1]:
+                components.stat_card(
+                    f"{label}: box agreement",
+                    f"{agreement.box_agreement:.3f}",
+                )
+    if report.cross_family is None:
+        st.caption(
+            "Cross-family agreement is not available (single family); the "
+            "needs-review signal uses the available within-family and image features."
+        )
+    elif report.best_yolo is not None:
         st.caption(f"Cross-family aggregate uses best YOLO = {report.best_yolo}.")
 
 
@@ -295,17 +335,19 @@ def render(uploaded_file, selected_classes, confidence_threshold, sliced, get_de
         get_detectors: Callable returning the cached list of registry detectors.
     """
     st.markdown("### Model reliability")
-    st.markdown(
+    components.banner(
         "This tab compares the detectors with each other on your image. Every number "
         "here is **measured from the models**: it shows how far they differ, and says "
-        "nothing about whether any of them is right."
+        "nothing about whether any of them is right.",
+        "warning",
     )
 
     if uploaded_file is None:
         if reliability_prediction.load_flag_configuration(
             PREDICTOR_REPORT_PATH, WEEK3_SUMMARY_PATH
         ) is None:
-            st.info(reliability_prediction.UNVALIDATED_MESSAGE)
+            components.banner(reliability_prediction.UNVALIDATED_MESSAGE)
+            components.status_card("Needs review flag", "Not available")
         st.info("Upload a JPG, JPEG, PNG, or WEBP image in the sidebar to compare the models.")
         return
     if not selected_classes:

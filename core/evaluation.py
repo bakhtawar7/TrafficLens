@@ -32,17 +32,18 @@ intervals stay deterministic across runs.
 
 Definitions fixed by this module (docs/hypotheses.md does not spell them out):
 
-* ``Count Range``: ``min-max`` across the three standard model counts;
-* ``Agreement``: mean of the three pairwise class-aware box agreements
-  (:func:`core.reliability.box_agreement`) between standard detections;
+* ``Count Range``: ``min-max`` across the enabled standard model counts;
+* ``Agreement``: mean pairwise class-aware box agreement
+  (:func:`core.reliability.box_agreement`) between enabled standard detections;
 * ``Actual Error``: absolute difference between the covered ground truth and
-  the median of the three standard model counts;
+  the median of the enabled standard model counts;
 * labeller agreement: mean absolute difference between first and second pass
   covered totals over items labelled twice.
 """
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import random
 import statistics
@@ -65,16 +66,16 @@ LOCAL_VEHICLE_CLASSES: tuple[str, ...] = ("rickshaw", "loader_rickshaw")
 #: instead of quietly allowing an unverified count to be scored.
 UNVERIFIED_NOTE_MARKERS: tuple[str, ...] = ("auto derived", "requires labeller verification")
 
-#: Exact column order of results/evaluation_table.csv. The first ten are the
-#: original Week 4 columns; the rest are the count-audit additions (scene, the
-#: all-vehicles ground truth, one signed error per model per target, and the
-#: exploratory-condition flag). Existing columns keep their names and positions.
+_MODEL_KEYS = config.load_enabled_model_keys()
+_MODEL_NAMES = tuple(config.MODEL_REGISTRY[key].display_name for key in _MODEL_KEYS)
+
+# Exact output columns for the currently enabled pipeline.
 TABLE_COLUMNS: tuple[str, ...] = (
-    "Item", "Condition", "Ground Truth", "YOLOv8n", "YOLOv8s", "RT-DETR-L",
+    "Item", "Condition", "Ground Truth", *_MODEL_NAMES,
     "Sliced Count", "Count Range", "Agreement", "Actual Error",
     "Scene", "All Vehicles Ground Truth",
-    "YOLOv8n Covered Signed Error", "YOLOv8s Covered Signed Error", "RT-DETR-L Covered Signed Error",
-    "YOLOv8n All Vehicles Signed Error", "YOLOv8s All Vehicles Signed Error", "RT-DETR-L All Vehicles Signed Error",
+    *(f"{name} Covered Signed Error" for name in _MODEL_NAMES),
+    *(f"{name} All Vehicles Signed Error" for name in _MODEL_NAMES),
     "Exploratory Conditions",
 )
 
@@ -84,7 +85,7 @@ EXPLORATORY_MIN_IMAGES: int = 15
 
 _MODEL_DISPLAY: dict[str, str] = {
     key: config.MODEL_REGISTRY[key].display_name
-    for key in config.PRETRAINED_MODEL_KEYS
+    for key in _MODEL_KEYS
 }
 
 
@@ -540,7 +541,7 @@ def build_rows(
     """Assemble one table row per evaluable item plus the ids with missing data.
 
     An item is evaluable when it has first-pass counts, is not in ``excluded``,
-    and the cache holds standard entries for every registry model plus a sliced
+    and the cache holds standard entries for every enabled model plus a sliced
     entry for ``sliced_model_key``.
 
     ``scenes`` maps an item number to its scene label; it feeds the ``Scene`` column and
@@ -550,7 +551,7 @@ def build_rows(
     rows exist.
     """
     scenes = scenes or {}
-    model_keys = list(config.PRETRAINED_MODEL_KEYS)
+    model_keys = list(config.load_enabled_model_keys())
     rows: list[dict[str, Any]] = []
     missing: list[int] = []
     for item in sorted(labels):
@@ -639,7 +640,7 @@ def summarise(
         return scene_by_item.get(number) or scenes.get(number) or f"#{canonical}"
 
     model_mae: dict[str, Any] = {}
-    for key in config.PRETRAINED_MODEL_KEYS:
+    for key in config.load_enabled_model_keys():
         spec = config.MODEL_REGISTRY[key]
         display = _MODEL_DISPLAY[key]
         covered_pairs, all_pairs, clusters = [], [], []
@@ -665,7 +666,7 @@ def summarise(
     condition_detail: dict[str, Any] = {}
     for tag, trows in sorted(tag_rows.items()):
         per_model: dict[str, Any] = {}
-        for key in config.PRETRAINED_MODEL_KEYS:
+        for key in config.load_enabled_model_keys():
             spec = config.MODEL_REGISTRY[key]
             display = _MODEL_DISPLAY[key]
             pairs, clusters = [], []
@@ -735,6 +736,11 @@ def summarise(
             "present_in_table": sorted(evaluated),
         },
         "warning": warning,
+        "cross_family_agreement": {
+            "count_disagreement": None,
+            "box_agreement": None,
+            "status": "not available (single family)",
+        },
         "refusals": {
             "unverified_label_rows": {
                 "count": len(refused),
@@ -775,8 +781,12 @@ def evaluate(
     ``configs/default_settings.json``); its SHA-256, input sizes, and NMS fields are
     recorded in the summary so the statistics stay traceable to their configuration.
     """
-    if sliced_model_key not in config.PRETRAINED_MODEL_KEYS:
-        raise ValueError(f"unknown sliced model key: {sliced_model_key}")
+    enabled_models = config.load_enabled_model_keys()
+    if sliced_model_key not in enabled_models:
+        raise ValueError(
+            f"sliced model key must be enabled in {config.PIPELINE_MODELS_JSON}: "
+            f"{sliced_model_key}"
+        )
     labels_path = Path(labels_csv)
     refused = unverified_label_rows(labels_path)
     labels = load_labels(labels_path)
@@ -800,8 +810,12 @@ def evaluate(
     summary = summarise(labels, conditions, rows, missing, excluded, confidence,
                         sliced_model_key, bootstrap_samples, refused_unverified=refused,
                         scenes=scenes)
+    pipeline_hash = hashlib.sha256(config.PIPELINE_MODELS_JSON.read_bytes()).hexdigest()
     summary["settings"].update(selected_settings)
     summary["settings"]["model_confidence"] = model_confidence
+    summary["settings"]["enabled_models"] = list(enabled_models)
+    summary["settings"]["pipeline_models_sha256"] = pipeline_hash
+    summary["pipeline_models_sha256"] = pipeline_hash
     evaluated_adjudications = {
         item: record
         for item, record in adjudications.items()

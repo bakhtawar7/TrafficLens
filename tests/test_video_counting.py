@@ -132,6 +132,10 @@ def test_synthetic_rectangles_cross_both_directions_through_occlusion(tmp_path):
         (row["track_id"], row["direction"])
         for row in result.crossings
     ] == [(17, "inbound"), (23, "outbound")]
+    assert all(
+        set(row) == {"track_id", "frame", "time_s", "direction", "class"}
+        for row in result.crossings
+    )
     with crossings_path.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     # CSV now includes time_s and class columns in addition to the original three

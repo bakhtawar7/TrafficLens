@@ -57,7 +57,7 @@ def _baseline_entry_digest(path: Path) -> str:
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if record.get("model") in config.PRETRAINED_MODEL_KEYS:
+            if record.get("model") in config.load_enabled_model_keys():
                 digest.update(line)
     return digest.hexdigest()
 
@@ -135,7 +135,7 @@ def _cache_missing_pretrained(
         if image_path is None:
             continue
         image_hash = image_file_hash(image_path)
-        for model_key in config.PRETRAINED_MODEL_KEYS:
+        for model_key in config.load_enabled_model_keys():
             if (item, model_key, "standard") not in cache:
                 missing.append((item, model_key))
     if not missing:
@@ -234,7 +234,7 @@ def _metrics_for_partition(rows: list[dict[str, Any]]) -> dict[str, Any]:
             for name in ("car", "bus", "truck", "motorcycle")
         },
     }
-    for model_key in (*config.PRETRAINED_MODEL_KEYS, MODEL_KEY):
+    for model_key in (*config.load_enabled_model_keys(), MODEL_KEY):
         model_rows = [row for row in rows if row["model"] == model_key]
         output[model_key] = {
             "pilot": True,
@@ -394,7 +394,7 @@ def run() -> dict[str, Any]:
                 continue
             source = sources.get(item_id, {})
             gt = {name: int(truth.get(name, 0)) for name in config.LABEL_CLASS_NAMES}
-            for model_key in (*config.PRETRAINED_MODEL_KEYS, MODEL_KEY):
+            for model_key in (*config.load_enabled_model_keys(), MODEL_KEY):
                 if model_key == MODEL_KEY:
                     detections = fine_cache.get(item, [])
                 else:

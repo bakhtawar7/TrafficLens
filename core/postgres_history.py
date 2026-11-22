@@ -61,8 +61,24 @@ def migrate() -> int:
       timestamp_utc TEXT NOT NULL, reviewer TEXT NOT NULL,
       corrected_counts TEXT NOT NULL, note TEXT NOT NULL DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS video_runs (
+      id TEXT PRIMARY KEY, run_key TEXT NOT NULL UNIQUE, timestamp_utc TEXT NOT NULL,
+      input_filename TEXT NOT NULL, content_sha256 TEXT NOT NULL,
+      source_note TEXT NOT NULL DEFAULT '', settings_sha256 TEXT NOT NULL,
+      line_start TEXT NOT NULL, line_end TEXT NOT NULL,
+      start_s DOUBLE PRECISION NOT NULL, end_s DOUBLE PRECISION,
+      partial INTEGER NOT NULL CHECK(partial IN (0,1)),
+      frames_processed INTEGER NOT NULL CHECK(frames_processed >= 0),
+      inbound INTEGER NOT NULL CHECK(inbound >= 0), outbound INTEGER NOT NULL CHECK(outbound >= 0),
+      track_count INTEGER NOT NULL CHECK(track_count >= 0),
+      fragment_count INTEGER NOT NULL CHECK(fragment_count >= 0),
+      plate_reading_enabled INTEGER NOT NULL CHECK(plate_reading_enabled IN (0,1)),
+      plates_read INTEGER NOT NULL CHECK(plates_read >= 0),
+      plates_not_legible INTEGER NOT NULL CHECK(plates_not_legible >= 0)
+    );
     CREATE INDEX IF NOT EXISTS idx_runs_image_sha256 ON runs(image_sha256);
     CREATE INDEX IF NOT EXISTS idx_runs_timestamp_utc ON runs(timestamp_utc);
+    CREATE INDEX IF NOT EXISTS idx_video_runs_timestamp_utc ON video_runs(timestamp_utc);
     """
     try:
         with _connect() as conn:
@@ -70,11 +86,14 @@ def migrate() -> int:
                 cur.execute(ddl)
                 cur.execute("SELECT COALESCE(MAX(version), 0) AS version FROM schema_version")
                 version = int(cur.fetchone()["version"])
-                if version > 1:
-                    raise PostgresHistoryError(f"Database schema {version} is newer than supported schema 1.")
+                if version > 2:
+                    raise PostgresHistoryError(f"Database schema {version} is newer than supported schema 2.")
                 if version == 0:
                     cur.execute("INSERT INTO schema_version(version, applied_at) VALUES (1, %s)", (_now(),))
-        return 1
+                    version = 1
+                if version < 2:
+                    cur.execute("INSERT INTO schema_version(version, applied_at) VALUES (2, %s)", (_now(),))
+        return 2
     except PostgresHistoryError:
         raise
     except psycopg2.Error as exc:
@@ -134,6 +153,78 @@ def record_run(run: dict[str, Any], model_results: list[dict[str, Any]],
         raise PostgresHistoryError("Run could not be saved to PostgreSQL history.") from exc
 
 
+def record_video_run(run: dict[str, Any]):
+    """Persist video run metadata only; media bytes and plate text are never stored."""
+    from .history import RunWriteResult
+    migrate()
+    run_id = str(uuid.uuid4())
+    values = (
+        run_id,
+        run["run_key"],
+        run.get("timestamp_utc", _now()),
+        run["input_filename"],
+        run["content_sha256"],
+        run.get("source_note", ""),
+        run["settings_sha256"],
+        json.dumps(run["line_start"], separators=(",", ":")),
+        json.dumps(run["line_end"], separators=(",", ":")),
+        float(run["start_s"]),
+        None if run.get("end_s") is None else float(run["end_s"]),
+        int(bool(run["partial"])),
+        int(run["frames_processed"]),
+        int(run["inbound"]),
+        int(run["outbound"]),
+        int(run["track_count"]),
+        int(run["fragment_count"]),
+        int(bool(run["plate_reading_enabled"])),
+        int(run["plates_read"]),
+        int(run["plates_not_legible"]),
+    )
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM video_runs WHERE run_key=%s",
+                (run["run_key"],),
+            )
+            existing = cur.fetchone()
+            cur.execute(
+                """INSERT INTO video_runs(
+                    id,run_key,timestamp_utc,input_filename,content_sha256,source_note,
+                    settings_sha256,line_start,line_end,start_s,end_s,partial,
+                    frames_processed,inbound,outbound,track_count,fragment_count,
+                    plate_reading_enabled,plates_read,plates_not_legible)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT(run_key) DO UPDATE SET
+                    input_filename=EXCLUDED.input_filename,source_note=EXCLUDED.source_note""",
+                values,
+            )
+            row_id = existing["id"] if existing else run_id
+        return RunWriteResult(str(row_id), existing is None)
+    except (psycopg2.Error, KeyError, TypeError, ValueError) as exc:
+        raise PostgresHistoryError(
+            "Video run metadata could not be saved to PostgreSQL history."
+        ) from exc
+
+
+def list_video_runs(path=None) -> list[dict[str, Any]]:
+    migrate()
+    try:
+        with _connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM video_runs ORDER BY timestamp_utc DESC,id DESC"
+            )
+            return [
+                {
+                    **dict(row),
+                    "line_start": json.loads(row["line_start"]),
+                    "line_end": json.loads(row["line_end"]),
+                }
+                for row in cur.fetchall()
+            ]
+    except (psycopg2.Error, json.JSONDecodeError) as exc:
+        raise PostgresHistoryError("Video history could not be read from PostgreSQL.") from exc
+
+
 def list_runs(path=None, input_filter: str = "", model_filter: str = "") -> list[dict[str, Any]]:
     migrate()
     try:
@@ -170,6 +261,7 @@ def delete_run(run_id: str, path=None):
 def clear_history(path=None):
     migrate()
     with _connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM video_runs")
         cur.execute("DELETE FROM runs")
 
 

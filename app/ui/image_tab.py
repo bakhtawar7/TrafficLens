@@ -17,12 +17,19 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core import annotate, config, counting, export, history, live_panel, validation, zones
+from core import annotate, config, counting, export, history, live_panel, plates, validation, zones
 from core.counting import CountResult
 from core.video_counting import (
     load_enabled_pipeline_model_keys,
     reconcile_rickshaw_detections,
 )
+
+from . import components
+
+
+@st.cache_resource(show_spinner="Loading the local plate reader on first use")
+def _get_plate_reader() -> plates.PlateReader:
+    return plates.create_default_plate_reader()
 
 
 def _to_rgb(image_bgr):
@@ -33,10 +40,17 @@ def _to_rgb(image_bgr):
 def _render_metrics(result: CountResult) -> None:
     """Show the total, per class counts, and inference time as metric tiles."""
     columns = st.columns(len(result.selected_classes) + 2)
-    columns[0].metric("Total vehicles", result.total_count)
+    with columns[0]:
+        components.stat_card("Total vehicles", result.total_count)
     for index, class_name in enumerate(result.selected_classes, start=1):
-        columns[index].metric(class_name.capitalize(), result.counts_by_class[class_name])
-    columns[-1].metric("Inference (ms)", f"{result.inference_ms:.0f}")
+        with columns[index]:
+            components.class_count_card(
+                class_name,
+                result.counts_by_class[class_name],
+                metric_label=class_name.capitalize(),
+            )
+    with columns[-1]:
+        components.stat_card("Inference (ms)", f"{result.inference_ms:.0f}")
 
 
 def _render_table(result: CountResult) -> None:
@@ -63,7 +77,10 @@ def _render_static_traffic_panel(
     results: list[CountResult],
     *,
     rickshaw_mode: bool,
-) -> None:
+    plate_reader: plates.PlateReader | None = None,
+    plate_display_mode: str = "Masked",
+    plate_formats=(),
+) -> list[dict[str, object]]:
     counts = {
         name: 0
         for name in live_panel.CATEGORY_ORDER
@@ -97,8 +114,36 @@ def _render_static_traffic_panel(
         if category is None:
             continue
         counts[category] += 1
-        detections.append((category, detection, model_name))
+        plate_decision = None
+        if plate_reader is not None:
+            height, width = image_bgr.shape[:2]
+            x0, y0, x1, y1 = (
+                int(round(float(value))) for value in detection.xyxy
+            )
+            x0, y0 = max(0, x0), max(0, y0)
+            x1, y1 = min(width, x1), min(height, y1)
+            if x1 > x0 and y1 > y0:
+                observation = plates.observe_vehicle_crop(
+                    plate_reader, image_bgr[y0:y1, x0:x1]
+                )
+                plate_decision = plates.choose_plate((observation,))
+        detections.append((category, detection, model_name, plate_decision))
     detections.sort(key=lambda item: item[1].confidence, reverse=True)
+    export_readings: list[dict[str, object]] = [
+        {
+            "class": category,
+            "vehicle_confidence": round(detection.confidence, 4),
+            "plate_text": decision.text,
+            "plate_cause": decision.cause,
+            "plate_detector_confidence": round(
+                decision.detector_confidence, 4
+            ),
+            "plate_ocr_confidence": round(decision.ocr_confidence, 4),
+            "plate_width_px": decision.plate_width_px,
+        }
+        for category, detection, _, decision in detections
+        if decision is not None
+    ]
 
     with st.container(border=True):
         st.markdown("#### Traffic panel")
@@ -106,26 +151,30 @@ def _render_static_traffic_panel(
             "Static image detections for review; direction and crossings are not "
             "available from a still image. These detections are not an evaluation."
         )
-        st.metric("Vehicles detected", sum(counts.values()))
+        components.stat_card("Vehicles detected", sum(counts.values()))
+        if plate_reader is not None:
+            plates_read = sum(
+                bool(decision and decision.text)
+                for _, _, _, decision in detections
+            )
+            st.metric(
+                "Plates read / vehicles detected",
+                f"{plates_read} / {len(detections)}",
+            )
         columns = st.columns(3)
         for index, (category, count) in enumerate(counts.items()):
-            red, green, blue = config.CLASS_COLORS_RGB.get(
-                category, config.DEFAULT_COLOR_RGB
-            )
             with columns[index % len(columns)]:
-                st.markdown(
-                    f'<span style="display:inline-block;width:10px;height:10px;'
-                    f'border-radius:50%;background:rgb({red},{green},{blue});'
-                    f'margin-right:8px"></span><strong>{category.title()}</strong>',
-                    unsafe_allow_html=True,
+                components.class_count_card(
+                    category,
+                    count,
+                    "Inbound — · Outbound —",
+                    metric_label=f"{category.title()} detections",
                 )
-                st.metric(f"{category.title()} detections", count)
-                st.caption("Inbound — · Outbound —")
 
         st.markdown("**Detected vehicles**")
         if not detections:
             st.caption("No supported vehicle detections to display.")
-        for category, detection, model_name in detections[:50]:
+        for category, detection, model_name, plate_decision in detections[:50]:
             crop = live_panel.detection_thumbnail(image_bgr, detection.xyxy)
             with st.container(border=True):
                 thumb_col, detail_col = st.columns([1, 3])
@@ -138,6 +187,32 @@ def _render_static_traffic_panel(
                 detail_col.caption(
                     f"Confidence {detection.confidence:.2f} · Source model {model_name}"
                 )
+                if plate_reader is not None:
+                    if plate_decision is not None and plate_decision.text:
+                        displayed = plates.display_plate(
+                            plate_decision.text, plate_display_mode
+                        )
+                        detail_col.caption(f"Plate: {displayed}")
+                        if plates.matching_plate_format(
+                            plate_decision.text, plate_formats
+                        ) is not None:
+                            detail_col.caption("Matches expected format")
+                        if plate_decision.crop is not None:
+                            components.plate_crop_box(
+                                _to_rgb(plate_decision.crop),
+                                "Plate crop (memory only)",
+                                width=96,
+                            )
+                    else:
+                        cause = (
+                            plate_decision.cause
+                            if plate_decision is not None
+                            else plates.NOT_DETECTED
+                        )
+                        with detail_col:
+                            components.status_chip("Not legible", "not-legible")
+                            st.caption(f"Plate not legible — {cause}")
+    return export_readings
 
 
 def _weights_sha256(model_name: str) -> str | None:
@@ -223,11 +298,21 @@ def _count_with_pretrained_fallback(
     )
 
 
-def _render_downloads(result: CountResult, input_filename: str) -> None:
+def _render_downloads(
+    result: CountResult,
+    input_filename: str,
+    *,
+    plate_readings: list[dict[str, object]] | None = None,
+    include_plate_text: bool = False,
+) -> None:
     """Add the JSON and CSV download buttons for this run."""
     payload = export.build_payload(
         result, input_filename, weights_sha256=_weights_sha256(result.model_name)
     )
+    if include_plate_text:
+        payload["plate_readings"] = [
+            dict(reading) for reading in (plate_readings or ())
+        ]
     columns = st.columns(2)
     columns[0].download_button(
         "Download JSON",
@@ -512,7 +597,7 @@ def _render_zone_analysis(
     primary_name = getattr(get_detector(), "name", "YOLOv8n")
     if primary_name not in {
         config.MODEL_REGISTRY[key].display_name
-        for key in config.PRETRAINED_MODEL_KEYS
+        for key in config.load_enabled_model_keys()
     }:
         primary_name = "YOLOv8n"
     model_detections = {primary_name: result.detections}
@@ -656,33 +741,57 @@ def render(
     if result.total_count == 0:
         st.info("0 vehicles detected for the selected classes at this confidence threshold.")
 
-    st.markdown("### Detection overview")
-    left, right = st.columns(2)
-    with left:
-        st.markdown("**Original image**")
-        st.image(_to_rgb(image_bgr), width="stretch")
-    with right:
-        st.markdown("**Annotated image**")
-        st.image(_to_rgb(annotate.annotate(image_bgr, result.detections)), width="stretch")
+    content_col, panel_col = st.columns([0.70, 0.30])
+    with content_col:
+        st.markdown("### Detection overview")
+        left, right = st.columns(2)
+        with left:
+            with st.container(border=True):
+                st.markdown("**Original image**")
+                st.image(_to_rgb(image_bgr), width="stretch")
+        with right:
+            with st.container(border=True):
+                st.markdown("**Annotated image**")
+                st.image(_to_rgb(annotate.annotate(image_bgr, result.detections)), width="stretch")
 
-    _render_metrics(result)
-    _render_density_heatmap(image_bgr, result)
-    _record_image_history(
-        uploaded_file.name,
-        data,
-        image_bgr,
-        list(selected_classes),
-        float(confidence_threshold),
-        [result],
-        False,
+        _render_metrics(result)
+        _render_density_heatmap(image_bgr, result)
+        _record_image_history(
+            uploaded_file.name,
+            data,
+            image_bgr,
+            list(selected_classes),
+            float(confidence_threshold),
+            [result],
+            False,
+        )
+        _render_zone_analysis(
+            image_bgr, result, selected_classes, confidence_threshold,
+            get_detector, get_comparison_detectors,
+        )
+        st.markdown("**Detections**")
+        _render_table(result)
+    plate_mode = bool(
+        st.session_state.get("read_number_plates_enabled", False)
     )
-    _render_zone_analysis(
-        image_bgr, result, selected_classes, confidence_threshold,
-        get_detector, get_comparison_detectors,
+    plate_reader = None
+    plate_formats = ()
+    if plate_mode:
+        try:
+            plate_formats = plates.load_plate_formats()
+        except plates.PlateFormatError as error:
+            st.error(str(error))
+        try:
+            plate_reader = _get_plate_reader()
+        except plates.PlateReadingError as error:
+            st.error(str(error))
+        except Exception as error:
+            st.error(f"Could not initialize the local plate reader: {error}")
+    plate_display_mode = st.session_state.get("plate_display_mode", "Masked")
+    include_plate_text = bool(
+        plate_mode
+        and st.session_state.get("include_plate_text_in_exports", False)
     )
-    st.markdown("**Detections**")
-    _render_table(result)
-    _render_downloads(result, uploaded_file.name)
     import hashlib as _hashlib
     from datetime import datetime, timezone as _tz
     _settings_hash = (
@@ -702,14 +811,42 @@ def render(
     )
 
     if get_finetuned_detector is None:
-        _render_static_traffic_panel(image_bgr, [result], rickshaw_mode=False)
+        with panel_col:
+            plate_readings = _render_static_traffic_panel(
+                image_bgr,
+                [result],
+                rickshaw_mode=False,
+                plate_reader=plate_reader,
+                plate_display_mode=plate_display_mode,
+                plate_formats=plate_formats,
+            )
+            _render_downloads(
+                result,
+                uploaded_file.name,
+                plate_readings=plate_readings,
+                include_plate_text=include_plate_text,
+            )
         return
     if not st.toggle(
         "Rickshaw aware mode (fine tuned)",
         value=False,
         help="Runs a separate one-class rickshaw detector; it does not change pretrained counts or reliability signals.",
     ):
-        _render_static_traffic_panel(image_bgr, [result], rickshaw_mode=False)
+        with panel_col:
+            plate_readings = _render_static_traffic_panel(
+                image_bgr,
+                [result],
+                rickshaw_mode=False,
+                plate_reader=plate_reader,
+                plate_display_mode=plate_display_mode,
+                plate_formats=plate_formats,
+            )
+            _render_downloads(
+                result,
+                uploaded_file.name,
+                plate_readings=plate_readings,
+                include_plate_text=include_plate_text,
+            )
         return
 
     try:
@@ -757,7 +894,21 @@ def render(
             "may be missing or corrupt. The pretrained counts above remain available; "
             "check the model file or turn the optional mode off."
         )
-        _render_static_traffic_panel(image_bgr, [result], rickshaw_mode=False)
+        with panel_col:
+            plate_readings = _render_static_traffic_panel(
+                image_bgr,
+                [result],
+                rickshaw_mode=False,
+                plate_reader=plate_reader,
+                plate_display_mode=plate_display_mode,
+                plate_formats=plate_formats,
+            )
+            _render_downloads(
+                result,
+                uploaded_file.name,
+                plate_readings=plate_readings,
+                include_plate_text=include_plate_text,
+            )
         return
 
     evaluation_n = summary.get("evaluation_first_pass_n")
@@ -776,13 +927,25 @@ def render(
         "Fine tuned on user-supplied archive.zip; not pretrained only; "
         f"{status}."
     )
-    st.metric("Rickshaw count (fine tuned)", fine_result.counts_by_class["rickshaw"])
-    st.image(
-        _to_rgb(annotate.annotate(image_bgr, fine_result.detections)),
-        caption="Fine-tuned rickshaw detections (separate from pretrained results)",
-        width="stretch",
-    )
-    _render_static_traffic_panel(
-        image_bgr, [result, fine_result], rickshaw_mode=True
-    )
-    _render_downloads(fine_result, f"finetuned_{uploaded_file.name}")
+    with content_col:
+        st.metric("Rickshaw count (fine tuned)", fine_result.counts_by_class["rickshaw"])
+        st.image(
+            _to_rgb(annotate.annotate(image_bgr, fine_result.detections)),
+            caption="Fine-tuned rickshaw detections (separate from pretrained results)",
+            width="stretch",
+        )
+    with panel_col:
+        plate_readings = _render_static_traffic_panel(
+            image_bgr,
+            [result, fine_result],
+            rickshaw_mode=True,
+            plate_reader=plate_reader,
+            plate_display_mode=plate_display_mode,
+            plate_formats=plate_formats,
+        )
+        _render_downloads(
+            fine_result,
+            f"finetuned_{uploaded_file.name}",
+            plate_readings=plate_readings,
+            include_plate_text=include_plate_text,
+        )

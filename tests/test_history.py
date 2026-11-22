@@ -34,6 +34,29 @@ def _models() -> list[dict]:
     ]
 
 
+def _video_run(run_key: str = "video-run-key") -> dict:
+    return {
+        "run_key": run_key,
+        "input_filename": "street clip.mp4",
+        "content_sha256": "video-hash",
+        "source_note": "User-provided footage",
+        "settings_sha256": "settings-hash",
+        "line_start": (0, 60),
+        "line_end": (159, 60),
+        "start_s": 0.0,
+        "end_s": 10.0,
+        "partial": True,
+        "frames_processed": 40,
+        "inbound": 2,
+        "outbound": 1,
+        "track_count": 4,
+        "fragment_count": 1,
+        "plate_reading_enabled": True,
+        "plates_read": 1,
+        "plates_not_legible": 2,
+    }
+
+
 def test_insert_and_deduplicate_run_without_storing_image_bytes(tmp_path):
     database = tmp_path / "history.db"
     first = history.record_run(_run(), _models(), path=database)
@@ -88,7 +111,32 @@ def test_migration_is_repeatable_and_records_schema_version(tmp_path):
         versions = connection.execute(
             "SELECT version FROM schema_version ORDER BY version"
         ).fetchall()
-    assert versions == [(history.LATEST_SCHEMA_VERSION,)]
+    assert versions == [(1,), (history.LATEST_SCHEMA_VERSION,)]
+
+
+def test_video_history_stores_metadata_only_and_updates_source_note(tmp_path):
+    database = tmp_path / "history.db"
+    first = history.record_video_run(_video_run(), path=database)
+    updated = history.record_video_run(
+        {**_video_run(), "source_note": "Updated note"},
+        path=database,
+    )
+
+    assert first.inserted
+    assert not updated.inserted
+    assert first.run_id == updated.run_id
+    run = history.list_video_runs(database)[0]
+    assert run["source_note"] == "Updated note"
+    assert run["plates_read"] == 1
+    assert run["plates_not_legible"] == 2
+    assert not any("plate_text" in field or "video_bytes" in field for field in run)
+    with sqlite3.connect(database) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(video_runs)")
+        }
+    assert "content_sha256" in columns
+    assert "video_bytes" not in columns
+    assert "plate_text" not in columns
 
 
 def test_corrupt_database_is_reported_without_replacement(tmp_path):
@@ -110,6 +158,7 @@ def test_clear_history_removes_runs_and_dependent_rows(tmp_path):
         {"flag_status": "not validated"},
         path=database,
     )
+    history.record_video_run(_video_run(), path=database)
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute(
@@ -125,6 +174,7 @@ def test_clear_history_removes_runs_and_dependent_rows(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM model_results").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM reliability").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM corrections").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM video_runs").fetchone()[0] == 0
 
 
 def _queued_run(

@@ -1,5 +1,56 @@
 # Week 3 Report: Pilot Evaluation and Remaining Work
 
+## Current two-model pipeline update — 2026-11-22
+
+The default pipeline now enables YOLOv8n and YOLOv8s. RT-DETR-L remains in the
+registry but is excluded by the owner decision. The model comparison is not
+architecturally independent: two YOLO sizes expose capacity sensitivity only.
+**Excluded by owner decision; the pilot data does not show a significant
+difference** that can be generalized beyond these small samples. RT-DETR-L has
+only two cached evaluation images in one scene, and its development intervals
+overlap the YOLO intervals. See
+[`model_exclusion.md`](model_exclusion.md) for all aggregate evidence and
+consequences.
+
+The evaluator and pilot report were regenerated from the existing frozen-settings
+cache. No inference or tuning was run. Settings SHA-256:
+`0c73720e5ee97e9a83ef6a654440226f367f3ebcc47e17bcce12ce4a37ea670e`.
+Enabled-pipeline SHA-256:
+`1c33448132e2840160c7a32e7728e4ebb0376ba90bbaaa8d9ee6a26a42696d9d`.
+
+| Evaluation model | n images | n scenes | Mean absolute error (95% scene interval) | Mean signed error (95% scene interval) |
+|---|---:|---:|---:|---:|
+| YOLOv8n | 13 | 7 | 4.00 (2.70 to 5.31) | -3.6923 (-5.31 to -1.70) |
+| YOLOv8s | 13 | 7 | 3.00 (1.40 to 4.50) | -2.5385 (-4.31 to -0.50) |
+| RT-DETR-L (excluded; pilot evidence only) | 2 | 1 | 9.50 (9.50 to 9.50) | 2.50 (2.50 to 2.50) |
+
+| Development model | n images | n scenes | Mean absolute error (95% scene interval) | Mean signed error (95% scene interval) |
+|---|---:|---:|---:|---:|
+| YOLOv8n | 10 | 8 | 5.20 (1.50 to 9.64) | -5.00 (-9.50 to -1.00) |
+| YOLOv8s | 10 | 8 | 3.50 (1.38 to 5.82) | -2.70 (-5.42 to 0.13) |
+| RT-DETR-L (excluded; pilot evidence only) | 4 | 3 | 4.00 (1.00 to 9.00) | 3.00 (1.00 to 9.00) |
+
+| Split; common-cache items / scenes | Three-model mean count range | Two-model mean count range | Three-model mean pair box agreement | YOLOv8n/YOLOv8s box agreement |
+|---|---:|---:|---:|---:|
+| Evaluation; 2 / 1 | 10.000 | 0.500 | 0.5729 | 0.8333 |
+| Development; 4 / 3 | 5.750 | 1.250 | 0.4938 | 0.6062 |
+
+The paired signal changes are a mechanical consequence of removing a model and
+are not evidence of improved accuracy or reliability. Cross-family agreement is
+undefined (`null` in exports, “not available (single family)” in the interface);
+H2 is **not testable with the current models**. Needs-review inputs are limited
+to within-family agreement and image/detection features. The full two-model pilot
+is in [`../results/week3_summary.md`](../results/week3_summary.md), and earlier
+three-model files are preserved in
+[`../results/archive_three_model/`](../results/archive_three_model/).
+
+## Historical three-model report (superseded)
+
+The sections below document the earlier three-model pilot and its state before
+the two-model regeneration. They are retained for historical context; current
+outputs and the exclusion rationale are recorded above and in
+[`model_exclusion.md`](model_exclusion.md).
+
 ## Executive summary
 
 Week 3 aimed to compare pretrained vehicle detectors against audited counts, test whether reliability signals can identify cases for human review, examine local vehicle types, and prepare failure cases. The full evaluation was not run. Instead, a separate pilot was run because only 13 evaluation images had complete audited first-pass counts, below the 30-image minimum for the planned H1/H2 analysis. The pilot also found incomplete frozen-settings cache coverage for RT-DETR-L. It used existing cache entries only: it did not run inference, tune settings, or run the predictor.

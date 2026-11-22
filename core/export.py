@@ -88,16 +88,22 @@ def to_csv_bytes(payload: dict[str, Any]) -> bytes:
     """Serialise one export payload to a single data row CSV in UTF-8 bytes.
 
     The header carries the scalar fields, the selected class list, and one count column
-    per class, so consecutive runs can be appended to the same file.
+    per class. Opt-in plate text is serialized as one additional JSON-valued CSV field.
     """
     counts = payload["counts_by_class"]
     buffer = io.StringIO(newline="")
     fieldnames = list(SCALAR_FIELDS) + ["selected_classes"] + list(counts.keys())
+    if "plate_readings" in payload:
+        fieldnames.append("plate_readings")
     writer = csv.DictWriter(buffer, fieldnames=fieldnames)
-    writer.writeheader()
     row: dict[str, Any] = {key: payload[key] for key in SCALAR_FIELDS}
     row["selected_classes"] = ";".join(payload["selected_classes"])
     row.update(counts)
+    if "plate_readings" in payload:
+        row["plate_readings"] = json.dumps(
+            payload["plate_readings"], ensure_ascii=False
+        )
+    writer.writeheader()
     writer.writerow(row)
     return buffer.getvalue().encode("utf-8")
 

@@ -5,7 +5,9 @@ settings file. It never opens ``LABELS.csv``, ``annotation_counts.csv``, or any
 dataset annotation: every feature is available at inference time (defined in
 ``core/features.py`` and ``docs/metrics.md``).
 
-The table carries the settings file's SHA-256 on every row. An existing
+The table carries the settings file's SHA-256 on every row. If a cached model
+run started above the sweep floor, its threshold-sensitivity feature is left
+empty because lower-confidence detections cannot be reconstructed. An existing
 ``results/features.csv`` stamped with the current hash is reused; a changed
 hash triggers a full recompute. Only aggregate summaries are printed (feature
 means, ranges, and missing counts), never per-image detections or counts.
@@ -73,11 +75,11 @@ def _print_aggregate_summary(rows: list[dict[str, Any]]) -> None:
 
 
 def _cache_validation_error(path: Path, settings_hash: str) -> str | None:
-    """Require a settings-matched, low-threshold standard cache for all models."""
+    """Require settings-matched standard cache entries for all enabled models."""
     if not path.is_file():
         return f"cached detections file missing: {path}"
 
-    required_models = set(config.PRETRAINED_MODEL_KEYS)
+    required_models = set(config.load_enabled_model_keys())
     models_by_item: dict[int, set[str]] = {}
     found_matching_entries = False
     with path.open("r", encoding="utf-8") as handle:
@@ -99,8 +101,8 @@ def _cache_validation_error(path: Path, settings_hash: str) -> str | None:
                 threshold = float(entry["threshold"])
             except (KeyError, TypeError, ValueError):
                 return "matching cache entries lack a valid inference threshold"
-            if not 0 <= threshold <= min(config.THRESHOLD_SWEEP):
-                return "matching cache entries were not inferred at the lowest threshold sweep value"
+            if not 0 <= threshold <= 1:
+                return "matching cache entries have an invalid inference threshold"
             models_by_item.setdefault(item, set()).add(model)
 
     if not found_matching_entries:
@@ -108,6 +110,25 @@ def _cache_validation_error(path: Path, settings_hash: str) -> str | None:
     if any(models != required_models for models in models_by_item.values()):
         return "matching cache does not contain all models for every image"
     return None
+
+
+def _cache_inference_thresholds(path: Path, settings_hash: str) -> dict[tuple[int, str], float]:
+    """Return each cached item's source threshold using the same last-entry rule as the loader."""
+    thresholds: dict[tuple[int, str], float] = {}
+    enabled = set(config.load_enabled_model_keys())
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry.get("settings_sha256") != settings_hash or entry.get("mode") != "standard":
+                continue
+            model = entry.get("model")
+            item = ev.normalise_item_id(str(entry.get("image", "")).split("_")[0])
+            if model not in enabled or item is None:
+                continue
+            thresholds[(item, model)] = float(entry["threshold"])
+    return thresholds
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -141,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {cache_error}; run scripts/run_benchmark.py with the selected settings")
         return 1
     cache = ev.load_detection_cache(cache_path, min(config.THRESHOLD_SWEEP), settings_hash)
+    inference_thresholds = _cache_inference_thresholds(cache_path, settings_hash)
     if not cache:
         print(f"ERROR: no cached detections in {args.cache}; run scripts/run_benchmark.py first")
         return 1
@@ -150,7 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {error}")
         return 1
 
-    rows = features.build_feature_table(cache, image_paths, settings_hash)
+    rows = features.build_feature_table(
+        cache, image_paths, settings_hash, inference_thresholds=inference_thresholds
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(features.TABLE_COLUMNS))

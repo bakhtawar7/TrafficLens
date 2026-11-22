@@ -47,8 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", default=None, help="Image file; defaults to the first test set image.")
     parser.add_argument("--confidence", type=float, default=config.DEFAULT_CONFIDENCE,
                         help="Confidence threshold applied to every model.")
-    parser.add_argument("--models", default=",".join(config.PRETRAINED_MODEL_KEYS),
-                        help="Comma separated registry keys (default: all).")
+    parser.add_argument("--models", default=",".join(config.load_enabled_model_keys()),
+                        help="Comma separated registry keys (default: enabled pipeline models).")
     args = parser.parse_args(argv)
 
     if args.image:
@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [key for key in keys if key not in config.MODEL_REGISTRY]
     if unknown:
         print(f"ERROR: models not in registry: {', '.join(unknown)}")
-        print(f"Known keys: {', '.join(config.PRETRAINED_MODEL_KEYS)}")
+        print(f"Known keys: {', '.join(config.MODEL_REGISTRY)}")
         return 1
 
     print(f"Image: {image_path}  ({image.shape[1]}x{image.shape[0]})")

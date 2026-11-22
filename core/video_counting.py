@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import math
 import shutil
@@ -28,7 +29,7 @@ import cv2
 import numpy as np
 import supervision as sv
 
-from . import config, live_panel, settings
+from . import config, live_panel, plates, settings
 from .detector import Detection, Detector
 
 
@@ -67,6 +68,8 @@ class VideoCountResult:
     feed_events: tuple[dict, ...] = ()
     timeline: tuple[dict, ...] = ()
     quality_preset: str = "Full"
+    plates_read: int = 0
+    plates_not_legible: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +245,36 @@ def file_content_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+def crossing_csv_with_source_note(csv_data: bytes, source_note: str) -> bytes:
+    """Return a crossing CSV with explicit run-note metadata and no media content."""
+    try:
+        reader = csv.DictReader(io.StringIO(csv_data.decode("utf-8-sig")))
+        original_fields = reader.fieldnames or []
+        rows = list(reader)
+    except (UnicodeDecodeError, csv.Error) as error:
+        raise VideoProcessingError("The crossing CSV could not be updated with its source note.") from error
+
+    fields = ["record_type", *[field for field in original_fields if field not in {
+        "record_type", "source_note"
+    }], "source_note"]
+    crossing_fields = ("track_id", "frame", "time_s", "direction", "class")
+    crossing_rows = [
+        row for row in rows
+        if any((row.get(field) or "").strip() for field in crossing_fields)
+    ]
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    if crossing_rows:
+        for row in crossing_rows:
+            row["record_type"] = "crossing"
+            row["source_note"] = source_note
+            writer.writerow(row)
+    else:
+        writer.writerow({"record_type": "run_metadata", "source_note": source_note})
+    return output.getvalue().encode("utf-8")
+
+
 QUALITY_PRESETS: dict[str, tuple[int | None, int]] = {
     "Fast": (640, 2),
     "Balanced": (960, 1),
@@ -252,30 +285,13 @@ QUALITY_PRESETS: dict[str, tuple[int | None, int]] = {
 def load_enabled_pipeline_model_keys(
     path: Path = config.PIPELINE_MODELS_JSON,
 ) -> tuple[str, ...]:
-    """Return enabled pretrained model keys, excluding RT-DETR-L."""
+    """Return the configured enabled pretrained models for the video pipeline."""
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        return config.load_enabled_model_keys(path)
+    except ValueError as error:
         raise VideoProcessingError(
             f"Could not load enabled pipeline models from {path}: {error}"
         ) from error
-    enabled = record.get("enabled_models")
-    if not isinstance(enabled, list) or not enabled:
-        raise VideoProcessingError(
-            f"{path} must contain a non-empty enabled_models list."
-        )
-    excluded = set(record.get("excluded_models", ())) | {"rtdetr-l"}
-    eligible = [
-        key for key in enabled
-        if isinstance(key, str)
-        and key in config.PRETRAINED_MODEL_KEYS
-        and key not in excluded
-    ]
-    if not eligible:
-        raise VideoProcessingError(
-            f"{path} has no enabled supported pretrained video model; RT-DETR-L is excluded."
-        )
-    return tuple(eligible)
 
 
 def load_pipeline_model_key(
@@ -389,6 +405,67 @@ def _create_bytetrack(frame_rate: float, confidence: float) -> _Tracker:
         track_activation_threshold=confidence,
         high_conf_det_threshold=max(confidence, 0.6),
         minimum_consecutive_frames=2,
+    )
+
+
+def _apply_plate_result(
+    event: dict,
+    result: plates.PlateResult,
+    *,
+    burn_full: bool,
+) -> None:
+    reading = result.chosen_reading or (
+        result.readings[-1] if result.readings else None
+    )
+    reading_key = (
+        (reading.track_id, reading.frame, reading.plate_box_in_frame)
+        if reading is not None else None
+    )
+    zoomed_image = event.get("plate_zoom_image")
+    plate_crop = event.get("plate_crop")
+    zoomed_width = int(event.get("plate_original_width_px", 0))
+    low_resolution = bool(event.get("plate_low_resolution", False))
+    if reading_key != event.get("_plate_reading_key"):
+        zoomed_image = None
+        plate_crop = reading.plate_crop.copy() if reading is not None else None
+        zoomed_width = 0
+        low_resolution = False
+    if reading is not None and reading_key != event.get("_plate_reading_key"):
+        zoomed = plates.make_zoomed_plate_picture(
+            reading.plate_crop,
+            (0, 0, reading.plate_crop.shape[1], reading.plate_crop.shape[0]),
+        )
+        zoomed_image = zoomed.image.copy() if zoomed.image is not None else None
+        zoomed_width = zoomed.original_width_px
+        low_resolution = zoomed.low_resolution
+    event.update(
+        {
+            "plate": result,
+            "plate_status": result.status,
+            "plate_text": result.text,
+            "plate_cause": result.cause,
+            "plate_detector_confidence": (
+                reading.detection_confidence if reading is not None else 0.0
+            ),
+            "plate_ocr_confidence": (
+                reading.ocr_confidence if reading is not None else 0.0
+            ),
+            "plate_width_px": (
+                reading.plate_width_px if reading is not None else 0
+            ),
+            "plate_crop": (
+                plate_crop
+            ),
+            "plate_zoom_image": zoomed_image,
+            "plate_original_width_px": zoomed_width,
+            "plate_low_resolution": low_resolution,
+            "_plate_reading_key": reading_key,
+            "plate_display": plates.composite_plate_text(
+                {"plate": result},
+                burn_full=burn_full,
+            ),
+            "matches_expected_format": result.matches_expected_format,
+        }
     )
 
 
@@ -684,6 +761,15 @@ def _run_counting_loop(
     rickshaw_nms_iou: float | None = None,
     quality_preset: str = "Full",
     feed_limit: int = config.VIDEO_FEED_MAX_LIMIT,
+    plate_reader: plates.PlateReader | None = None,
+    plate_every_n_frames: int = config.PLATE_EVERY_N_FRAMES,
+    plate_max_readings_per_track: int = config.PLATE_MAX_READINGS_PER_TRACK,
+    selected_classes: Sequence[str] | None = None,
+    show_plate_boxes: bool = False,
+    include_plate_text_in_exports: bool = False,
+    burn_plates_into_video: bool = False,
+    mask_plates: bool = False,
+    source_note: str = "",
 ) -> VideoCountResult:
     """Core frame loop.  Shared by upload and sample-clip entry points."""
     live_view = live_view or frame_callback is not None
@@ -691,6 +777,10 @@ def _run_counting_loop(
         raise ValueError("trail_length must be non-negative.")
     if feed_limit < 1:
         raise ValueError("feed_limit must be positive.")
+    if plate_reader is not None and plate_every_n_frames < 1:
+        raise ValueError("plate_every_n_frames must be positive.")
+    if plate_reader is not None and plate_max_readings_per_track < 1:
+        raise ValueError("plate_max_readings_per_track must be positive.")
     rickshaw_mode = rickshaw_detector is not None
     cap = cv2.VideoCapture(str(input_path))
     if not cap.isOpened():
@@ -730,12 +820,25 @@ def _run_counting_loop(
         )
 
     tracker = (tracker_factory or _create_bytetrack)(fps, confidence)
+    plate_tracker = (
+        plates.PlateTracker(
+            plate_reader,
+            line_start,
+            line_end,
+            fps,
+            every_n_frames=plate_every_n_frames,
+            max_readings_per_track=plate_max_readings_per_track,
+        )
+        if plate_reader is not None else None
+    )
     track_sides: dict[int, tuple[int, tuple[float, float], int]] = {}
     track_first_seen: dict[int, int] = {}
     track_classes: dict[int, str] = {}
     track_confidences: dict[int, float] = {}
     track_trails: dict[int, deque[tuple[int, int]]] = {}
     sharpest_by_track: dict[int, tuple[float, np.ndarray]] = {}
+    crossing_event_indices: dict[int, list[int]] = {}
+    feed_events_by_track: dict[int, list[dict]] = {}
     crossings: list[dict] = []
     feed_events: list[dict] = []
     timeline: list[dict] = []
@@ -745,6 +848,8 @@ def _run_counting_loop(
     inbound_by_class: dict[str, int] = {}
     outbound_by_class: dict[str, int] = {}
     fragment_count = 0
+    plates_read = 0
+    plates_not_legible = 0
     frames_processed = 0
     partial = False
 
@@ -770,6 +875,7 @@ def _run_counting_loop(
             success, frame = cap.read()
             if not success:
                 break
+            source_frame_number = int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
 
             inference_frame, scale = _resize_for_quality(frame, max_dimension)
             dets = detector.detect(
@@ -803,6 +909,26 @@ def _run_counting_loop(
                         for item in extra_detections
                     ]
                 dets = reconcile_rickshaw_detections(dets, extra_detections)
+            if selected_classes is not None:
+                selected = set(selected_classes)
+                dets = [
+                    item for item in dets
+                    if (
+                        item.class_name in selected
+                        or (
+                            live_panel.traffic_category(
+                                item.class_name, rickshaw_enabled=True
+                            ) == "other"
+                            and "other" in selected
+                        )
+                        or (
+                            live_panel.traffic_category(
+                                item.class_name, rickshaw_enabled=True
+                            ) == "rickshaw"
+                            and "rickshaw" in selected
+                        )
+                    )
+                ]
             sv_dets = _to_supervision_detections(dets, include_other=live_view)
             tracked = tracker.update(sv_dets)
 
@@ -875,55 +1001,135 @@ def _run_counting_loop(
                                 )
                             sharpest_by_track[track_id] = (score, crop)
                     prev = track_sides.get(track_id)
+                    crossed_now = (
+                        prev is not None
+                        and prev[0] != side
+                        and _crosses_line_segment(
+                            prev[1], anchor, line_start, line_end
+                        )
+                    )
+                    plate_result = (
+                        plate_tracker.update(
+                            frame,
+                            track_id,
+                            tracked.xyxy[idx],
+                            source_frame_number,
+                            crossed=crossed_now,
+                        )
+                        if plate_tracker is not None else None
+                    )
+                    plate_readings = (
+                        plate_result.readings if plate_result is not None else ()
+                    )
+                    current_reading = (
+                        plate_result.chosen_reading
+                        if plate_result is not None
+                        and plate_result.chosen_reading is not None
+                        else (plate_readings[-1] if plate_readings else None)
+                    )
+                    if plate_result is not None:
+                        for crossing_index in crossing_event_indices.get(track_id, ()):
+                            _apply_plate_result(
+                                crossings[crossing_index],
+                                plate_result,
+                                burn_full=burn_plates_into_video,
+                            )
+                        for feed_event in feed_events_by_track.get(track_id, ()):
+                            _apply_plate_result(
+                                feed_event,
+                                plate_result,
+                                burn_full=burn_plates_into_video,
+                            )
+                        plates_read = sum(
+                            event.get("plate_status") == "read"
+                            for event in crossings
+                        )
+                        plates_not_legible = sum(
+                            event.get("plate_status") == "not_legible"
+                            for event in crossings
+                        )
                     if track_id not in track_first_seen:
                         track_first_seen[track_id] = frames_processed
                     elif prev is not None:
                         # Detect re-appearance after a gap → fragment
                         if abs(frames_processed - prev[2]) > fps * 2:
                             fragment_count += 1
-                    if prev is not None and prev[0] != side:
-                        if _crosses_line_segment(prev[1], anchor, line_start, line_end):
-                            direction = _line_direction(prev[0], side)
-                            frame_number = (
-                                int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
-                                if live_view else frames_processed + start_frame
+                    if crossed_now and prev is not None:
+                        direction = _line_direction(prev[0], side)
+                        frame_number = (
+                            int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+                            if live_view else frames_processed + start_frame
+                        )
+                        time_s = round(frame_number / fps, 3)
+                        crossing = {
+                            "track_id": track_id,
+                            "frame": frame_number,
+                            "time_s": time_s,
+                            "direction": direction,
+                            "class": class_name,
+                        }
+                        if plate_tracker is not None:
+                            current_plate = plate_result or plate_tracker.result(track_id)
+                            _apply_plate_result(
+                                crossing,
+                                current_plate,
+                                burn_full=burn_plates_into_video,
                             )
-                            time_s = round(frame_number / fps, 3)
-                            crossings.append({
-                                "track_id": track_id,
-                                "frame": frame_number,
-                                "time_s": time_s,
-                                "direction": direction,
-                                "class": class_name,
-                            })
-                            crossing_ids.add(track_id)
-                            if direction == "inbound":
-                                inbound += 1
-                                inbound_by_class[class_name] = inbound_by_class.get(class_name, 0) + 1
-                            else:
-                                outbound += 1
-                                outbound_by_class[class_name] = outbound_by_class.get(class_name, 0) + 1
-                            if live_view:
-                                selected_crop = sharpest_by_track.pop(track_id, None)
-                                thumbnail = (
-                                    selected_crop[1].copy()
-                                    if selected_crop is not None else None
+                        crossing_index = len(crossings)
+                        crossings.append(crossing)
+                        if plate_tracker is not None:
+                            crossing_event_indices.setdefault(track_id, []).append(
+                                crossing_index
+                            )
+                        crossing_ids.add(track_id)
+                        if direction == "inbound":
+                            inbound += 1
+                            inbound_by_class[class_name] = inbound_by_class.get(class_name, 0) + 1
+                        else:
+                            outbound += 1
+                            outbound_by_class[class_name] = outbound_by_class.get(class_name, 0) + 1
+                        if live_view:
+                            selected_crop = sharpest_by_track.pop(track_id, None)
+                            thumbnail = (
+                                selected_crop[1].copy()
+                                if selected_crop is not None else None
+                            )
+                            feed_event = {
+                                **crossing,
+                                "confidence": confidence_value,
+                                "thumbnail": thumbnail,
+                                "event_order": event_order,
+                            }
+                            if plate_tracker is not None:
+                                current_plate = plate_result or plate_tracker.result(track_id)
+                                _apply_plate_result(
+                                    feed_event,
+                                    current_plate,
+                                    burn_full=burn_plates_into_video,
                                 )
-                                feed_events.append({
-                                    **crossings[-1],
-                                    "confidence": confidence_value,
-                                    "thumbnail": thumbnail,
-                                    "event_order": event_order,
-                                })
-                                event_order += 1
-                                if len(feed_events) > feed_limit:
-                                    del feed_events[:len(feed_events) - feed_limit]
+                                feed_events_by_track.setdefault(track_id, []).append(
+                                    feed_event
+                                )
+                            feed_events.append(feed_event)
+                            event_order += 1
+                            if len(feed_events) > feed_limit:
+                                del feed_events[:len(feed_events) - feed_limit]
+                                retained_events = {id(item) for item in feed_events}
+                                for tracked_events in feed_events_by_track.values():
+                                    tracked_events[:] = [
+                                        item for item in tracked_events
+                                        if id(item) in retained_events
+                                    ]
                     track_sides[track_id] = (side, anchor, frames_processed)  # type: ignore[assignment]
                     track_rows.append({
                         "track_id": track_id,
                         "class": class_name,
                         "confidence": confidence_value,
                         "xyxy": tuple(float(value) for value in tracked.xyxy[idx]),
+                        "plate_xyxy": (
+                            current_reading.plate_box_in_frame
+                            if current_reading is not None else None
+                        ),
                     })
 
             frame_number = (
@@ -949,6 +1155,8 @@ def _run_counting_loop(
                     time_s=time_s,
                     measured_fps=measured_fps,
                     crossing_ids=crossing_ids,
+                    show_plate_boxes=show_plate_boxes,
+                    mask_plates=mask_plates,
                 )
                 panel_state = {
                     "frame": frame_number,
@@ -957,6 +1165,9 @@ def _run_counting_loop(
                     "vehicles_in_view": len(active_ids),
                     "elapsed_s": time_s - start_frame / fps,
                     "measured_fps": measured_fps,
+                    "plates_read": plates_read,
+                    "plates_not_legible": plates_not_legible,
+                    "vehicles_crossed": len(crossings),
                 }
                 timeline.append(panel_state)
                 composite = live_panel.compose_traffic_frame(
@@ -965,6 +1176,11 @@ def _run_counting_loop(
                     vehicles_in_view=len(active_ids),
                     elapsed_s=float(panel_state["elapsed_s"]),
                     feed=feed_events,
+                    plate_reading_enabled=plate_reader is not None,
+                    plates_read=plates_read,
+                    vehicles_crossed=len(crossings),
+                    mask_plates=mask_plates,
+                    burn_plates=burn_plates_into_video,
                 )
                 writer.write(composite)
                 if frame_callback is not None:
@@ -985,6 +1201,32 @@ def _run_counting_loop(
                 total_est = (actual_end - start_frame) // max(frame_stride, 1)
                 progress_callback(frames_processed, total_est)
 
+        if plate_tracker is not None:
+            for track_id in track_first_seen:
+                final_plate = plate_tracker.finalize_track(track_id)
+                for crossing_index in crossing_event_indices.get(track_id, ()):
+                    _apply_plate_result(
+                        crossings[crossing_index],
+                        final_plate,
+                        burn_full=burn_plates_into_video,
+                    )
+                for feed_event in feed_events_by_track.get(track_id, ()):
+                    _apply_plate_result(
+                        feed_event,
+                        final_plate,
+                        burn_full=burn_plates_into_video,
+                    )
+            plates_read = sum(
+                event.get("plate_status") == "read" for event in crossings
+            )
+            plates_not_legible = sum(
+                event.get("plate_status") == "not_legible" for event in crossings
+            )
+            if timeline:
+                timeline[-1]["plates_read"] = plates_read
+                timeline[-1]["plates_not_legible"] = plates_not_legible
+                timeline[-1]["vehicles_crossed"] = len(crossings)
+
         if frames_processed == 0:
             raise VideoProcessingError(
                 f"'{input_path.name}' contains no readable frames in the selected range."
@@ -992,6 +1234,8 @@ def _run_counting_loop(
     finally:
         cap.release()
         writer.release()
+        if plate_tracker is not None:
+            plate_tracker.clear()
 
     # Try H.264 re-encode; fall back to raw mp4v
     h264_ok = encode_h264(raw_output, output_path)
@@ -1003,11 +1247,19 @@ def _run_counting_loop(
         encoding_used = "mp4v"
 
     # Write crossing CSV with extended columns
-    with crossings_path.open("w", encoding="utf-8", newline="") as handle:
-        fields = ("track_id", "frame", "time_s", "direction", "class")
-        w = csv.DictWriter(handle, fieldnames=fields)
-        w.writeheader()
-        w.writerows(crossings)
+    fields, export_rows = plates.export_crossing_rows(
+        crossings,
+        include_plate_text=include_plate_text_in_exports,
+    )
+    csv_buffer = io.StringIO(newline="")
+    w = csv.DictWriter(csv_buffer, fieldnames=fields)
+    w.writeheader()
+    w.writerows(export_rows)
+    crossings_path.write_bytes(
+        crossing_csv_with_source_note(
+            csv_buffer.getvalue().encode("utf-8"), source_note
+        )
+    )
 
     result = VideoCountResult(
         inbound=inbound,
@@ -1027,6 +1279,9 @@ def _run_counting_loop(
         feed_events=tuple(feed_events),
         timeline=tuple(timeline),
         quality_preset=quality_preset,
+        source_note=source_note,
+        plates_read=plates_read,
+        plates_not_legible=plates_not_legible,
     )
     # Attach encoding metadata as a non-frozen attribute via object.__setattr__
     object.__setattr__(result, "_encoding_used", encoding_used)
@@ -1063,6 +1318,14 @@ def process_video_upload(
     rickshaw_detector: Detector | None = None,
     quality_preset: str = "Full",
     feed_limit: int = config.VIDEO_FEED_MAX_LIMIT,
+    plate_reader: plates.PlateReader | None = None,
+    plate_every_n_frames: int = config.PLATE_EVERY_N_FRAMES,
+    plate_max_readings_per_track: int = config.PLATE_MAX_READINGS_PER_TRACK,
+    selected_classes: Sequence[str] | None = None,
+    show_plate_boxes: bool = False,
+    include_plate_text_in_exports: bool = False,
+    burn_plates_into_video: bool = False,
+    mask_plates: bool = False,
 ) -> VideoCountResult:
     """Process an uploaded video file.  No provenance row is required."""
     settings_record = settings.settings_record(settings_path)
@@ -1075,7 +1338,9 @@ def process_video_upload(
     confidence = float(model_settings["confidence"])
     input_size = model_settings.get("input_size")
     nms_iou = model_settings.get("nms_iou") if model_settings.get("uses_nms") else None
-    rickshaw_options: dict[str, object] = {}
+    rickshaw_confidence: float | None = None
+    rickshaw_input_size: int | None = None
+    rickshaw_nms_iou: float | None = None
     if rickshaw_detector is not None:
         if not rickshaw_model_is_enabled():
             raise VideoProcessingError(
@@ -1093,14 +1358,12 @@ def process_video_upload(
             raise VideoProcessingError(
                 "Frozen rickshaw settings reference an unexpected model."
             )
-        rickshaw_options = {
-            "rickshaw_confidence": float(fine_settings["confidence"]),
-            "rickshaw_input_size": int(fine_settings["input_size"]),
-            "rickshaw_nms_iou": (
-                float(fine_settings["nms_iou"])
-                if fine_settings.get("uses_nms") else None
-            ),
-        }
+        rickshaw_confidence = float(fine_settings["confidence"])
+        rickshaw_input_size = int(fine_settings["input_size"])
+        rickshaw_nms_iou = (
+            float(fine_settings["nms_iou"])
+            if fine_settings.get("uses_nms") else None
+        )
 
     meta = validate_video_file(input_path)
     fps = meta["fps"]
@@ -1127,10 +1390,19 @@ def process_video_upload(
         rickshaw_detector=rickshaw_detector,
         quality_preset=quality_preset,
         feed_limit=feed_limit,
-        **rickshaw_options,
+        plate_reader=plate_reader,
+        plate_every_n_frames=plate_every_n_frames,
+        plate_max_readings_per_track=plate_max_readings_per_track,
+        selected_classes=selected_classes,
+        show_plate_boxes=show_plate_boxes,
+        include_plate_text_in_exports=include_plate_text_in_exports,
+        burn_plates_into_video=burn_plates_into_video,
+        mask_plates=mask_plates,
+        source_note=source_note,
+        rickshaw_confidence=rickshaw_confidence,
+        rickshaw_input_size=rickshaw_input_size,
+        rickshaw_nms_iou=rickshaw_nms_iou,
     )
-    # Attach source note
-    object.__setattr__(result, "source_note", source_note)
     return result
 
 
@@ -1154,7 +1426,7 @@ def process_video(
 
     This function keeps the original signature used by tests and scripts.
     """
-    verify_video_provenance(Path(input_path).name, provenance_path)
+    provenance = verify_video_provenance(Path(input_path).name, provenance_path)
 
     settings_record = settings.settings_record(settings_path)
     model_key = load_pipeline_model_key()
@@ -1182,4 +1454,5 @@ def process_video(
         detector, line_start, line_end,
         confidence, input_size, nms_iou, fps_raw,
         tracker_factory=tracker_factory,
+        source_note=provenance["licence_text"],
     )

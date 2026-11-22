@@ -148,19 +148,17 @@ def test_geometry_features_small_threshold_is_strict():
 # Whole-image features and agreement
 # ---------------------------------------------------------------------------
 def _all_models(detections: list[Detection]) -> dict[str, list[Detection]]:
-    return {key: list(detections) for key in config.PRETRAINED_MODEL_KEYS}
+    return {key: list(detections) for key in config.load_enabled_model_keys()}
 
 
 def test_image_features_identical_models_agree_perfectly():
     row = features.image_features(_all_models([_det()]), _flat_image())
-    for first, second in (("YOLOv8n", "YOLOv8s"), ("YOLOv8n", "RT-DETR-L"), ("YOLOv8s", "RT-DETR-L")):
-        assert row[f"{first} vs {second} Box Agreement"] == 1.0
-        assert row[f"{first} vs {second} Count Disagreement"] == 0.0
+    assert row["YOLOv8n vs YOLOv8s Box Agreement"] == 1.0
+    assert row["YOLOv8n vs YOLOv8s Count Disagreement"] == 0.0
     assert row["within_family_box_agreement"] == 1.0
     assert row["within_family_count_disagreement"] == 0.0
-    # Cross-family aggregate uses best YOLO (YOLOv8s) versus RT-DETR-L only.
-    assert row["cross_family_box_agreement"] == 1.0
-    assert row["cross_family_count_disagreement"] == 0.0
+    assert row["cross_family_box_agreement"] is None
+    assert row["cross_family_count_disagreement"] is None
     assert set(row) == set(features.TABLE_COLUMNS[2:])
 
 
@@ -168,12 +166,11 @@ def test_image_features_disjoint_boxes_break_agreement():
     detections = {
         "yolov8n": [_det(box=(0.0, 0.0, 10.0, 10.0))],
         "yolov8s": [_det(box=(500.0, 500.0, 510.0, 510.0))],
-        "rtdetr-l": [_det(box=(900.0, 900.0, 910.0, 910.0))],
     }
     row = features.image_features(detections, _flat_image())
     assert row["YOLOv8n vs YOLOv8s Box Agreement"] == 0.0
     assert row["within_family_box_agreement"] == 0.0
-    assert row["cross_family_box_agreement"] == 0.0
+    assert row["cross_family_box_agreement"] is None
 
 
 def test_image_features_empty_detection_sets():
@@ -190,7 +187,7 @@ def test_image_features_empty_detection_sets():
 def test_image_features_missing_model_leaves_columns_missing():
     row = features.image_features({"yolov8n": [_det()]}, _flat_image())
     assert row["yolov8s_mean_confidence"] is None
-    assert row["rtdetr-l_threshold_sensitivity"] is None
+    assert "rtdetr-l_threshold_sensitivity" not in row
     assert row["YOLOv8n vs YOLOv8s Box Agreement"] is None
     assert row["within_family_box_agreement"] is None
     assert row["cross_family_box_agreement"] is None
@@ -223,7 +220,7 @@ def table_workspace(tmp_path: Path) -> dict:
     _write_image(images / "tl0001_dhaka_ai.png", _flat_image(100))
     cache = {
         (item, key, "standard"): [_det()]
-        for item in (1, 2) for key in config.PRETRAINED_MODEL_KEYS
+        for item in (1, 2) for key in config.load_enabled_model_keys()
     }
     return {"cache": cache, "image_paths": {1: images / "tl0001_dhaka_ai.png"},
             "output": tmp_path / "features.csv"}
@@ -241,6 +238,23 @@ def test_build_feature_table_rows_and_missing_image(table_workspace):
     assert rows[1]["mean_brightness"] is None
     assert rows[1]["detection_density"] is None
     assert rows[1]["yolov8n_mean_confidence"] == pytest.approx(0.9)
+
+
+def test_build_feature_table_leaves_sensitivity_missing_above_cached_floor(table_workspace):
+    ws = table_workspace
+    rows = features.build_feature_table(
+        ws["cache"],
+        ws["image_paths"],
+        "hash123",
+        inference_thresholds={
+            (1, "yolov8n"): 0.25,
+            (1, "yolov8s"): min(config.THRESHOLD_SWEEP),
+            (2, "yolov8n"): min(config.THRESHOLD_SWEEP),
+            (2, "yolov8s"): min(config.THRESHOLD_SWEEP),
+        },
+    )
+    assert rows[0]["yolov8n_threshold_sensitivity"] is None
+    assert rows[0]["yolov8s_threshold_sensitivity"] == 0.0
 
 
 def test_summarise_features_reports_means_ranges_and_missing(table_workspace):
@@ -297,7 +311,7 @@ def runner_workspace(tmp_path: Path) -> dict:
          "threshold": min(config.THRESHOLD_SWEEP), "settings_sha256": settings_hash,
          "detections": [{"class_id": 2, "class_name": "car", "confidence": 0.9,
                          "xyxy": [0.0, 0.0, 10.0, 10.0]}]}
-        for key in config.PRETRAINED_MODEL_KEYS
+        for key in config.load_enabled_model_keys()
     ]
     cache_path.write_text("\n".join(json.dumps(entry) for entry in entries) + "\n",
                           encoding="utf-8")
@@ -325,6 +339,28 @@ def test_runner_writes_table_and_prints_aggregates_only(runner_workspace, capsys
     assert "detections" not in printed.replace("cached standard-mode detections", "")
 
 
+def test_runner_accepts_higher_cache_floor_and_marks_sensitivity_missing(
+    runner_workspace,
+):
+    ws = runner_workspace
+    entries = [
+        json.loads(line)
+        for line in ws["cache"].read_text(encoding="utf-8").splitlines()
+    ]
+    for entry in entries:
+        entry["threshold"] = 0.25
+    ws["cache"].write_text(
+        "\n".join(json.dumps(entry) for entry in entries) + "\n",
+        encoding="utf-8",
+    )
+
+    assert bf.main(_runner_args(ws)) == 0
+    with ws["output"].open(encoding="utf-8", newline="") as handle:
+        row = next(csv.DictReader(handle))
+    assert row["yolov8n_threshold_sensitivity"] == ""
+    assert row["yolov8s_threshold_sensitivity"] == ""
+
+
 def test_runner_reuses_table_when_hash_unchanged(runner_workspace, monkeypatch, capsys):
     ws = runner_workspace
     assert bf.main(_runner_args(ws)) == 0
@@ -350,7 +386,7 @@ def test_runner_recomputes_when_hash_changes(runner_workspace, monkeypatch):
          "threshold": min(config.THRESHOLD_SWEEP), "settings_sha256": settings_hash,
          "detections": [{"class_id": 2, "class_name": "car", "confidence": 0.9,
                          "xyxy": [0.0, 0.0, 10.0, 10.0]}]}
-        for key in config.PRETRAINED_MODEL_KEYS
+        for key in config.load_enabled_model_keys()
     ]
     ws["cache"].write_text("\n".join(json.dumps(entry) for entry in entries) + "\n",
                            encoding="utf-8")

@@ -42,7 +42,10 @@ def _infer_selected_sources(
     settings_by_model = settings_record["models"]
     missing_weights = [
         config.PROJECT_ROOT / spec.weights_file
-        for spec in (config.MODEL_REGISTRY[key] for key in config.PRETRAINED_MODEL_KEYS)
+        for spec in (
+            config.MODEL_REGISTRY[key]
+            for key in config.load_enabled_model_keys()
+        )
         if not (config.PROJECT_ROOT / spec.weights_file).is_file()
     ]
     if missing_weights:
@@ -58,7 +61,7 @@ def _infer_selected_sources(
             image_by_item[number] = box.image_path
 
     cache: dict[tuple[int, str], list[confusion.DetectionBox]] = {}
-    for model_key in config.PRETRAINED_MODEL_KEYS:
+    for model_key in config.load_enabled_model_keys():
         spec = config.MODEL_REGISTRY[model_key]
         weight_path = config.PROJECT_ROOT / spec.weights_file
         if spec.family == "yolo":
@@ -98,7 +101,7 @@ def _infer_selected_sources(
         "inference_threshold": confusion.LOW_CONFIDENCE_FLOOR,
         "reported_default_threshold": confusion.DEFAULT_CONFIDENCE,
         "images": len(image_by_item),
-        "models": list(config.PRETRAINED_MODEL_KEYS),
+        "models": list(config.load_enabled_model_keys()),
         "weights": "all required local model files checked before loading; no download attempted",
     }
 

@@ -8,8 +8,11 @@ from core.live_panel import (
     compose_traffic_frame,
     draw_tracking_overlay,
     feed_items,
+    latest_event,
+    mask_plate_regions,
     sharpest_crop,
     timeline_state,
+    traffic_panel_width,
 )
 
 
@@ -40,6 +43,30 @@ def test_feed_is_newest_first_filtered_and_limited() -> None:
 
     assert [item["frame"] for item in feed_items(events, limit=2)] == [5, 5]
     assert [item["frame"] for item in feed_items(events, category="car")] == [5, 3, 1]
+
+
+def test_latest_crossing_is_not_replaced_by_a_delayed_older_plate_read() -> None:
+    older = {"frame": 10, "event_order": 0, "track_id": 4, "plate_text": None}
+    latest = {"frame": 12, "event_order": 0, "track_id": 9, "plate_text": "NEW123"}
+
+    older["plate_text"] = "OLD456"
+
+    assert latest_event([older, latest]) is latest
+    assert latest_event([older, latest])["track_id"] == 9
+
+
+def test_mask_plate_regions_changes_only_the_plate_box() -> None:
+    frame = np.zeros((60, 80, 3), dtype=np.uint8)
+    frame[20:40, 25:55] = np.indices((20, 30)).sum(axis=0)[:, :, None] % 2 * 255
+
+    masked = mask_plate_regions(
+        frame,
+        [{"plate_xyxy": (25, 20, 55, 40)}],
+        mask_plates=True,
+    )
+
+    assert not np.array_equal(masked[20:40, 25:55], frame[20:40, 25:55])
+    assert np.array_equal(masked[:15], frame[:15])
 
 
 def test_sharpest_crop_keeps_the_highest_laplacian_variance() -> None:
@@ -85,9 +112,82 @@ def test_composite_frame_appends_traffic_panel() -> None:
         frame, tally, vehicles_in_view=2, elapsed_s=3.5,
     )
 
-    assert composite.shape[0] == frame.shape[0]
-    assert composite.shape[1] > frame.shape[1]
+    assert composite.shape == (
+        frame.shape[0],
+        frame.shape[1] + traffic_panel_width(frame.shape[1]),
+        frame.shape[2],
+    )
     assert np.array_equal(composite[:, :frame.shape[1]], frame)
+
+
+def test_composite_plate_text_is_absent_by_default_and_masked_when_burned(monkeypatch) -> None:
+    labels = []
+    original_put_text = cv2.putText
+
+    def capture_text(image, text, *args, **kwargs):
+        labels.append(text)
+        return original_put_text(image, text, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "putText", capture_text)
+    frame = np.zeros((400, 320, 3), dtype=np.uint8)
+    event = {
+        "track_id": 8,
+        "class": "car",
+        "frame": 12,
+        "event_order": 0,
+        "plate_status": "read",
+        "plate_text": "SYNTH42",
+    }
+
+    compose_traffic_frame(
+        frame,
+        {},
+        vehicles_in_view=1,
+        elapsed_s=1.0,
+        feed=[event],
+        plate_reading_enabled=True,
+    )
+    assert not any("SYNTH42" in label for label in labels)
+
+    labels.clear()
+    compose_traffic_frame(
+        frame,
+        {},
+        vehicles_in_view=1,
+        elapsed_s=1.0,
+        feed=[event],
+        plate_reading_enabled=True,
+        burn_plates=True,
+        mask_plates=True,
+    )
+    assert any("SY...42" in label for label in labels)
+    assert not any("SYNTH42" in label for label in labels)
+
+
+def test_composite_frame_labels_unresolved_plate_as_reading(monkeypatch) -> None:
+    labels = []
+    original_put_text = cv2.putText
+
+    def capture_text(image, text, *args, **kwargs):
+        labels.append(text)
+        return original_put_text(image, text, *args, **kwargs)
+
+    monkeypatch.setattr(cv2, "putText", capture_text)
+    compose_traffic_frame(
+        np.zeros((240, 320, 3), dtype=np.uint8),
+        {},
+        vehicles_in_view=1,
+        elapsed_s=1.0,
+        feed=[{
+            "track_id": 7,
+            "direction": "inbound",
+            "plate_status": "reading",
+            "plate_display": None,
+        }],
+        plate_reading_enabled=True,
+    )
+
+    assert any("reading" in label.casefold() for label in labels)
 
 
 def test_timeline_replay_filters_feed_to_selected_frame() -> None:

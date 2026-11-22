@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import cv2
 import numpy as np
 
-from . import config
+from .visuals import class_color_bgr
 
 CATEGORY_ORDER = ("car", "bus", "truck", "motorcycle", "rickshaw", "other")
 TRAFFIC_OTHER_CLASSES = frozenset({"other", "bicycle", "train", "boat", "airplane"})
@@ -74,6 +74,40 @@ def feed_items(
     return selected[:limit]
 
 
+def latest_event(
+    events: Sequence[Mapping[str, object]],
+) -> Mapping[str, object] | None:
+    """Return the newest crossing without coupling its plate data to another track."""
+    items = feed_items(events, limit=1)
+    return items[0] if items else None
+
+
+def mask_plate_regions(
+    frame: np.ndarray,
+    tracks: Sequence[Mapping[str, object]],
+    *,
+    mask_plates: bool,
+) -> np.ndarray:
+    """Blur only detected plate regions for the current display frame."""
+    output = frame.copy()
+    if not mask_plates:
+        return output
+    height, width = output.shape[:2]
+    for track in tracks:
+        box = track.get("plate_xyxy")
+        if not isinstance(box, (tuple, list)) or len(box) != 4:
+            continue
+        x0, y0, x1, y1 = (int(round(float(value))) for value in box)
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(width, x1), min(height, y1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        crop = output[y0:y1, x0:x1]
+        kernel = max(3, (min(crop.shape[:2]) // 3) | 1)
+        output[y0:y1, x0:x1] = cv2.GaussianBlur(crop, (kernel, kernel), 0)
+    return output
+
+
 def sharpest_crop(
     frame: np.ndarray,
     box: Sequence[float],
@@ -95,10 +129,7 @@ def sharpest_crop(
 
 
 def _bgr(class_name: str) -> tuple[int, int, int]:
-    red, green, blue = config.CLASS_COLORS_RGB.get(
-        class_name, config.DEFAULT_COLOR_RGB
-    )
-    return blue, green, red
+    return class_color_bgr(class_name)
 
 
 def draw_tracking_overlay(
@@ -114,9 +145,11 @@ def draw_tracking_overlay(
     time_s: float,
     measured_fps: float,
     crossing_ids: set[int] | None = None,
+    show_plate_boxes: bool = False,
+    mask_plates: bool = False,
 ) -> np.ndarray:
     """Draw class-colored boxes, track trails, directional line, and frame telemetry."""
-    output = frame.copy()
+    output = mask_plate_regions(frame, tracks, mask_plates=mask_plates)
     crossing_ids = crossing_ids or set()
     mid = (
         (line_start[0] + line_end[0]) // 2,
@@ -152,6 +185,12 @@ def draw_tracking_overlay(
             cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 2 if crossed else 1,
             cv2.LINE_AA,
         )
+        plate_box = track.get("plate_xyxy")
+        if show_plate_boxes and isinstance(plate_box, (tuple, list)) and len(plate_box) == 4:
+            px0, py0, px1, py1 = (
+                int(round(float(value))) for value in plate_box
+            )
+            cv2.rectangle(output, (px0, py0), (px1, py1), (255, 220, 40), 1)
         if crossed:
             cv2.circle(output, ((x0 + x1) // 2, (y0 + y1) // 2), 14, color, 3)
 
@@ -165,7 +204,7 @@ def draw_tracking_overlay(
 
 
 def traffic_panel_width(frame_width: int) -> int:
-    return max(220, int(round(frame_width * 0.43)))
+    return max(220, int(round(frame_width * 0.47)))
 
 
 def compose_traffic_frame(
@@ -175,59 +214,123 @@ def compose_traffic_frame(
     vehicles_in_view: int,
     elapsed_s: float,
     feed: Sequence[Mapping[str, object]] = (),
+    plate_reading_enabled: bool = False,
+    plates_read: int = 0,
+    vehicles_crossed: int = 0,
+    mask_plates: bool = False,
+    burn_plates: bool = False,
 ) -> np.ndarray:
-    """Append a rendered navy traffic panel to a BGR video frame."""
+    """Append the compact navy live panel to a BGR video frame."""
     height, width = frame.shape[:2]
     panel_width = traffic_panel_width(width)
     panel = np.full((height, panel_width, 3), (43, 38, 22), dtype=np.uint8)
+    margin = 14
+    text_color = (238, 242, 247)
+    muted = (205, 215, 225)
+
+    def put(text: str, x: int, y: int, scale: float = 0.4,
+            color: tuple[int, int, int] = text_color, thickness: int = 1) -> None:
+        if 8 <= y < height - 2:
+            cv2.putText(
+                panel, text[:max(1, (panel_width - x - margin) // 8)],
+                (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness,
+                cv2.LINE_AA,
+            )
+
+    def paste(image: object, x: int, y: int, max_width: int, max_height: int) -> None:
+        if not isinstance(image, np.ndarray) or image.size == 0:
+            return
+        available_h = min(max_height, height - y)
+        available_w = min(max_width, panel_width - x)
+        if available_h <= 0 or available_w <= 0:
+            return
+        ratio = min(available_w / image.shape[1], available_h / image.shape[0])
+        target = (
+            max(1, int(round(image.shape[1] * ratio))),
+            max(1, int(round(image.shape[0] * ratio))),
+        )
+        resized = cv2.resize(image, target, interpolation=cv2.INTER_AREA)
+        panel[y:y + target[1], x:x + target[0]] = resized
+
     total_in = sum(int(values.get("inbound", 0)) for values in tally.values())
     total_out = sum(int(values.get("outbound", 0)) for values in tally.values())
     total = total_in + total_out
-    cv2.putText(
-        panel, "TRAFFIC", (14, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.68,
-        (35, 166, 245), 2, cv2.LINE_AA,
-    )
-    cv2.putText(
-        panel, f"Total crossings  {total}", (14, 54),
-        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (245, 245, 245), 1, cv2.LINE_AA,
-    )
-    cv2.putText(
-        panel, f"In view  {vehicles_in_view}   Elapsed  {elapsed_s:.1f}s",
-        (14, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (205, 215, 225), 1,
-        cv2.LINE_AA,
-    )
-    row_y = 103
-    row_height = max(27, min(38, (height - 160) // max(len(tally), 1)))
+    put("VEHICLES PASSED", margin, 24, 0.58, (35, 166, 245), 2)
+    put(f"{total}   IN {total_in}   OUT {total_out}", margin, 54, 0.54, text_color, 2)
+    put(f"In view {vehicles_in_view}  |  {elapsed_s:.1f}s", margin, 75, 0.36, muted)
+    if plate_reading_enabled:
+        put(f"Plates read {plates_read} / {vehicles_crossed}", margin, 95, 0.36, muted)
+    row_y = 119 if plate_reading_enabled else 106
+    put("COUNTS BY TYPE", margin, row_y, 0.42, (35, 166, 245), 1)
+    row_y += 21
+    row_height = max(15, min(24, (height - row_y - 160) // max(len(tally), 1)))
     for category, values in tally.items():
         color = _bgr(category)
-        cv2.rectangle(panel, (14, row_y - 10), (27, row_y + 3), color, -1)
-        text = (
-            f"{category.title():<11} {int(values.get('total', 0)):>3}   "
-            f"I {int(values.get('inbound', 0))} / O {int(values.get('outbound', 0))}"
-        )
-        cv2.putText(
-            panel, text, (35, row_y), cv2.FONT_HERSHEY_SIMPLEX, 0.36,
-            (238, 242, 247), 1, cv2.LINE_AA,
+        cv2.rectangle(panel, (margin, row_y - 9), (margin + 9, row_y), color, -1)
+        put(
+            f"{category.title():<11} {int(values.get('total', 0)):>3}  "
+            f"I {int(values.get('inbound', 0))} / O {int(values.get('outbound', 0))}",
+            margin + 16, row_y, 0.35,
         )
         row_y += row_height
 
-    feed_y = min(height - 12, row_y + 8)
-    cv2.putText(
-        panel, "LATEST CROSSINGS", (14, feed_y), cv2.FONT_HERSHEY_SIMPLEX,
-        0.43, (35, 166, 245), 1, cv2.LINE_AA,
-    )
-    for index, event in enumerate(feed_items(feed, limit=4)):
-        y = feed_y + 22 + index * 18
-        if y >= height - 4:
+    latest = latest_event(feed)
+    latest_y = min(height - 110, row_y + 6)
+    put("LATEST VEHICLE", margin, latest_y + 8, 0.42, (35, 166, 245), 1)
+    if latest is not None:
+        put(
+            f"{str(latest.get('class', 'other')).title()}  "
+            f"#{latest.get('track_id', '?')}  "
+            f"{float(latest.get('time_s', 0)):.1f}s  "
+            f"{str(latest.get('direction', '')).title()}",
+            margin, latest_y + 28, 0.35,
+        )
+        paste(latest.get("thumbnail"), margin, latest_y + 36, 76, 48)
+        plate_image = latest.get("plate_zoom_image")
+        if burn_plates and mask_plates and isinstance(plate_image, np.ndarray):
+            plate_image = cv2.GaussianBlur(plate_image, (9, 9), 0)
+        paste(plate_image if burn_plates else None, margin + 84, latest_y + 36, 180, 48)
+        plate_result = latest.get("plate")
+        plate_status = str(getattr(plate_result, "status", latest.get("plate_status", "")))
+        if plate_status == "read" and burn_plates:
+            text = str(
+                getattr(plate_result, "text", "") or latest.get("plate_text", "")
+            )
+            if mask_plates:
+                from .plates import mask_plate
+
+                text = mask_plate(text)
+            put(text, margin, latest_y + 96, 0.55, text_color, 2)
+        elif plate_reading_enabled:
+            cause = str(getattr(plate_result, "cause", None) or latest.get("plate_cause") or "")
+            put(
+                "Reading" if plate_status == "reading"
+                else f"Not legible · {cause.replace('_', ' ')}",
+                margin, latest_y + 96, 0.36, muted,
+            )
+
+    recent_y = latest_y + 120
+    put("RECENT CROSSINGS", margin, recent_y, 0.40, (35, 166, 245), 1)
+    for index, event in enumerate(feed_items(feed, limit=9)[1:]):
+        y = recent_y + 19 + index * 15
+        if y >= height - 2:
             break
-        text = (
-            f"{event.get('class', 'other')}  {event.get('direction', '')}  "
-            f"#{event.get('track_id', '?')}  {float(event.get('time_s', 0)):.1f}s"
-        )
-        cv2.putText(
-            panel, text[:40], (14, y), cv2.FONT_HERSHEY_SIMPLEX, 0.34,
-            (220, 228, 236), 1, cv2.LINE_AA,
-        )
+        plate_result = event.get("plate")
+        status = str(getattr(plate_result, "status", event.get("plate_status", "")))
+        text = f"#{event.get('track_id', '?')} {str(event.get('class', 'other'))[:5]} "
+        text += f"{float(event.get('time_s', 0)):.1f}s"
+        if status == "read" and burn_plates:
+            plate_text = str(
+                getattr(plate_result, "text", "") or event.get("plate_text", "")
+            )
+            if mask_plates:
+                from .plates import mask_plate
+
+                plate_text = mask_plate(plate_text)
+            text += f"  {plate_text}"
+        elif plate_reading_enabled:
+            text += "  Reading" if status == "reading" else "  Not legible"
+        put(text, margin, y, 0.31, muted)
 
     composite = np.empty((height, width + panel_width, 3), dtype=np.uint8)
     composite[:, :width] = frame

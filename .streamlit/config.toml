@@ -1,10 +1,10 @@
 # TrafficLens Streamlit theme: dark navy base with an amber accent.
 [theme]
 base = "dark"
-primaryColor = "#f5a623"
-backgroundColor = "#0e1a2b"
-secondaryBackgroundColor = "#16263c"
-textColor = "#e9eef5"
+primaryColor = "#F5A623"
+backgroundColor = "#0B1F3A"
+secondaryBackgroundColor = "#102A4C"
+textColor = "#E8EEF7"
 font = "sans serif"
 
 [server]

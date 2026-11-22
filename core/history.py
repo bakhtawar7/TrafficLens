@@ -11,7 +11,7 @@ from typing import Any
 
 from . import config
 
-LATEST_SCHEMA_VERSION = 1
+LATEST_SCHEMA_VERSION = 2
 
 
 def _database_path(path: Path | None) -> Path:
@@ -52,7 +52,7 @@ def migrate(path: Path | None = None) -> int:
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
                 raise HistoryStoreError(f"History database integrity check failed: {integrity}")
-            connection.execute(
+            cursor = connection.execute(
                 "CREATE TABLE IF NOT EXISTS schema_version "
                 "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
             )
@@ -120,7 +120,42 @@ def migrate(path: Path | None = None) -> int:
                     "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
                     (1, _utc_now()),
                 )
-            return max(applied | {1})
+            if 2 not in applied:
+                connection.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS video_runs (
+                        id TEXT PRIMARY KEY,
+                        run_key TEXT NOT NULL UNIQUE,
+                        timestamp_utc TEXT NOT NULL,
+                        input_filename TEXT NOT NULL,
+                        content_sha256 TEXT NOT NULL,
+                        source_note TEXT NOT NULL DEFAULT '',
+                        settings_sha256 TEXT NOT NULL,
+                        line_start TEXT NOT NULL,
+                        line_end TEXT NOT NULL,
+                        start_s REAL NOT NULL,
+                        end_s REAL,
+                        partial INTEGER NOT NULL CHECK (partial IN (0, 1)),
+                        frames_processed INTEGER NOT NULL CHECK (frames_processed >= 0),
+                        inbound INTEGER NOT NULL CHECK (inbound >= 0),
+                        outbound INTEGER NOT NULL CHECK (outbound >= 0),
+                        track_count INTEGER NOT NULL CHECK (track_count >= 0),
+                        fragment_count INTEGER NOT NULL CHECK (fragment_count >= 0),
+                        plate_reading_enabled INTEGER NOT NULL
+                            CHECK (plate_reading_enabled IN (0, 1)),
+                        plates_read INTEGER NOT NULL CHECK (plates_read >= 0),
+                        plates_not_legible INTEGER NOT NULL
+                            CHECK (plates_not_legible >= 0)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_video_runs_timestamp_utc
+                        ON video_runs(timestamp_utc);
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
+                    (2, _utc_now()),
+                )
+            return max(applied | {1, 2})
     except HistoryStoreError:
         raise
     except sqlite3.DatabaseError as error:
@@ -249,6 +284,102 @@ def record_run(
         ) from error
 
 
+def record_video_run(run: dict[str, Any], path: Path | None = None) -> RunWriteResult:
+    """Persist video run metadata only; media bytes and plate text are never stored."""
+    if path is None and config.DATABASE_URL:
+        from . import postgres_history
+        try:
+            return postgres_history.record_video_run(run)
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError(
+                "The video run metadata could not be saved to PostgreSQL history."
+            ) from error
+    path = _database_path(path)
+    run_id = str(uuid.uuid4())
+    values = (
+        run_id,
+        run["run_key"],
+        run.get("timestamp_utc", _utc_now()),
+        run["input_filename"],
+        run["content_sha256"],
+        run.get("source_note", ""),
+        run["settings_sha256"],
+        json.dumps(run["line_start"], separators=(",", ":")),
+        json.dumps(run["line_end"], separators=(",", ":")),
+        float(run["start_s"]),
+        None if run.get("end_s") is None else float(run["end_s"]),
+        int(bool(run["partial"])),
+        int(run["frames_processed"]),
+        int(run["inbound"]),
+        int(run["outbound"]),
+        int(run["track_count"]),
+        int(run["fragment_count"]),
+        int(bool(run["plate_reading_enabled"])),
+        int(run["plates_read"]),
+        int(run["plates_not_legible"]),
+    )
+    try:
+        migrate(path)
+        with _connect(path) as connection:
+            existing = connection.execute(
+                "SELECT id FROM video_runs WHERE run_key = ?", (run["run_key"],)
+            ).fetchone()
+            connection.execute(
+                """
+                INSERT INTO video_runs (
+                    id, run_key, timestamp_utc, input_filename, content_sha256,
+                    source_note, settings_sha256, line_start, line_end, start_s,
+                    end_s, partial, frames_processed, inbound, outbound,
+                    track_count, fragment_count, plate_reading_enabled,
+                    plates_read, plates_not_legible
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_key) DO UPDATE SET
+                    input_filename = excluded.input_filename,
+                    source_note = excluded.source_note
+                """,
+                values,
+            )
+            row = connection.execute(
+                "SELECT id FROM video_runs WHERE run_key = ?", (run["run_key"],)
+            ).fetchone()
+            if row is None:
+                raise HistoryStoreError("The video history record could not be located.")
+            return RunWriteResult(str(row["id"]), existing is None)
+    except HistoryStoreError:
+        raise
+    except (sqlite3.DatabaseError, OSError, KeyError, TypeError, ValueError) as error:
+        raise HistoryStoreError(
+            "The video run metadata could not be saved to local history. "
+            "The processed video remains available for this session."
+        ) from error
+
+
+def list_video_runs(path: Path | None = None) -> list[dict[str, Any]]:
+    """Return video run metadata without any video, image, or plate content."""
+    if path is None and config.DATABASE_URL:
+        from . import postgres_history
+        return postgres_history.list_video_runs()
+    path = _database_path(path)
+    try:
+        migrate(path)
+        with _connect(path) as connection:
+            rows = connection.execute(
+                "SELECT * FROM video_runs ORDER BY timestamp_utc DESC, id DESC"
+            ).fetchall()
+            return [
+                {
+                    **dict(row),
+                    "line_start": json.loads(row["line_start"]),
+                    "line_end": json.loads(row["line_end"]),
+                }
+                for row in rows
+            ]
+    except (sqlite3.DatabaseError, OSError, json.JSONDecodeError) as error:
+        raise HistoryStoreError(
+            "Video history could not be read from the local database."
+        ) from error
+
+
 def list_runs(
     path: Path | None = None,
     input_filter: str = "",
@@ -337,6 +468,7 @@ def clear_history(path: Path | None = None) -> None:
     try:
         migrate(path)
         with _connect(path) as connection:
+            connection.execute("DELETE FROM video_runs")
             connection.execute("DELETE FROM runs")
     except (sqlite3.DatabaseError, OSError) as error:
         raise HistoryStoreError("History could not be cleared from the local database.") from error

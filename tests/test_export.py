@@ -78,6 +78,26 @@ def test_csv_has_scalar_and_per_class_columns():
     assert row["car"] == "1" and row["truck"] == "1" and row["bus"] == "0"
 
 
+def test_plate_readings_are_exported_only_when_payload_explicitly_includes_them():
+    payload = export.build_payload(
+        _result(), "street.jpg", timestamp_utc="2026-01-01T00:00:00Z"
+    )
+    default_json = export.to_json_bytes(payload).decode("utf-8")
+    default_csv = export.to_csv_bytes(payload).decode("utf-8")
+    assert "plate_readings" not in default_json
+    assert "plate_readings" not in default_csv
+
+    payload["plate_readings"] = [
+        {"plate_text": "SYNTH42", "plate_cause": None}
+    ]
+    exported_json = json.loads(export.to_json_bytes(payload).decode("utf-8"))
+    exported_csv = next(
+        csv.DictReader(io.StringIO(export.to_csv_bytes(payload).decode("utf-8")))
+    )
+    assert exported_json["plate_readings"][0]["plate_text"] == "SYNTH42"
+    assert json.loads(exported_csv["plate_readings"])[0]["plate_text"] == "SYNTH42"
+
+
 def test_finetuned_model_name_and_weights_hash_are_in_both_exports():
     model_name = "YOLOv8n Rickshaw Fine-tuned"
     weights_hash = "abc123"
