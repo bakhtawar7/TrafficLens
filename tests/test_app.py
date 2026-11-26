@@ -903,7 +903,7 @@ def test_reliability_does_not_show_flag_when_h1_verdict_is_missing(app, tmp_path
 
 
 # ---------------------------------------------------------------------------
-# Evaluation tab
+# Dashboard navigation
 # ---------------------------------------------------------------------------
 def test_evaluation_tab_keeps_placeholder_without_a_table(app, monkeypatch) -> None:
     monkeypatch.setenv("TRAFFICLENS_AUTHOR", "1")
@@ -1083,3 +1083,8 @@ def test_evaluation_tab_shows_the_refusal_when_every_row_was_rejected(tmp_path, 
     assert not at.warning
     for frame in at.dataframe:
         assert frame.value.empty, "nothing should be tabulated when nothing was scored"
+def test_dashboard_has_no_evaluation_tab(app) -> None:
+    app.run()
+    assert not app.exception
+    assert [tab.label for tab in app.tabs] == TAB_LABELS
+    assert "Evaluation" not in [tab.label for tab in app.tabs]
