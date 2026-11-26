@@ -7,8 +7,7 @@ Run from the project root with: ``streamlit run app/main.py``.
 """
 from __future__ import annotations
 
-import csv
-import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +18,6 @@ if str(ROOT) not in sys.path:
 
 import streamlit as st
 
-from core import dataset, evaluation
 from app.ui import evaluation_tab, history_tab, image_tab, reliability_tab, theme, video_tab
 from core import config, detector
 from core.detector import YoloDetector
@@ -90,20 +88,15 @@ def _render_limitations() -> None:
                     "* Small and distant vehicles may be missed.",
                     "* Rickshaws and other local vehicle types have no COCO class and may "
                     "be missed or mislabelled.",
-                    "* The optional fine-tuned rickshaw detector is a one-class pilot, "
-                    "not a replacement for pretrained vehicle counts; its training-data "
-                    "licence and citation were not provided.",
-                    "* The fine-tuned detector overlaps with part of the test set; "
-                    "overlapping images are excluded from its evaluation.",
                     "* Video tracking may assign duplicate or switched IDs, especially during "
-                    "occlusion; video crossing totals can therefore be wrong.",
+                    "occlusion; video crossing totals may vary.",
                     "* Plate reading is opt-in and runs locally only on media the user uploads "
                     "or selects. It uses no lookups, watchlists, registries, or cross-run "
                     "vehicle matching; plate text is limited to the current run.",
                     "* Plate reading needs frontal or rear views at sufficient resolution and "
                     "fails on distant, top-down, blurred, or night footage. Default models "
                     "were built for other regions' plates and may misread local formats and "
-                    "scripts. A displayed plate may be wrong, is not evidence of identity, "
+                    "scripts. A displayed plate is not evidence of identity, "
                     "and must only be read with permission. The enlarged picture shows only "
                     "what the camera captured and is blurry when the plate is small.",
                     "* Video plate reading defaults on only when both local models are "
@@ -117,84 +110,9 @@ def _render_limitations() -> None:
                     "* Uploaded video files use temporary storage for processing. History "
                     "stores only the filename, content hash, and optional source/licence note, "
                     "never the video bytes.",
-                    "* Results come from pretrained models applied to public Dhaka road "
-                    "imagery; model outputs are not ground truth.",
-                    "* Some dataset labels and annotation-referenced analyses are provisional "
-                    "and unverified.",
-                    "* Reliability signals are measured, but are not shown to predict error "
-                    "unless the evaluation demonstrates that relationship.",
-                    "* Only models from one architecture family are compared, so agreement "
-                    "between them is weaker evidence of reliability than agreement across "
-                    "families.",
                 ]
             )
         )
-
-
-def _render_pilot_context() -> None:
-    """Keep provenance, human-pass consistency, and fine-tuned status visible."""
-    try:
-        labels = evaluation.load_labels(config.LABELS_CSV)
-        paired = [
-            (item, data)
-            for item, data in labels.items()
-            if data.get("pass1") is not None and data.get("pass2") is not None
-        ]
-        sources = {
-            dataset.parse_item_number(row.get("item_id", "")): row
-            for row in csv.DictReader(
-                config.SOURCES_CSV.open(encoding="utf-8-sig", newline="")
-            )
-        }
-        differences = [
-            (
-                abs(
-                    sum(int(data["pass1"].get(name, 0)) for name in config.LABEL_CLASS_NAMES)
-                    - sum(int(data["pass2"].get(name, 0)) for name in config.LABEL_CLASS_NAMES)
-                ),
-                str(sources.get(item, {}).get("scene") or item),
-            )
-            for item, data in paired
-        ]
-        if differences:
-            values = [value for value, _ in differences]
-            scenes = [scene for _, scene in differences]
-            consistency_ci = evaluation.cluster_bootstrap_ci(
-                values, scenes, samples=2000, seed=config.SEED
-            )
-            consistency = (
-                f"Human pass consistency: mean absolute total-count difference "
-                f"{sum(values) / len(values):.2f} vehicles across {len(values)} paired "
-                f"images ({len(set(scenes))} scenes); 95% scene-bootstrap interval "
-                f"[{consistency_ci[0]:.2f}, {consistency_ci[1]:.2f}]."
-            )
-        else:
-            consistency = "Human pass consistency is not available from the current labels."
-        fine_summary_path = config.RESULTS_DIR / "finetuned_summary.json"
-        if fine_summary_path.is_file():
-            fine_summary = json.loads(fine_summary_path.read_text(encoding="utf-8"))
-            contamination = fine_summary.get("contamination", {})
-            evaluation_status = (
-                f"The optional fine-tuned model has a separate pilot evaluation "
-                f"(n={fine_summary.get('evaluation_first_pass_n', 'unknown')} labelled "
-                f"evaluation images); {contamination.get('overlap_count', 'unknown')} of "
-                f"{contamination.get('test_image_count', 'unknown')} test images overlap "
-                "training data and are excluded."
-            )
-        else:
-            evaluation_status = (
-                "The optional fine-tuned model is separate; its pilot evaluation and "
-                "contamination status are unavailable until results are generated."
-            )
-    except (OSError, ValueError, KeyError) as error:
-        consistency = f"Human pass consistency could not be loaded ({error})."
-        evaluation_status = "Fine-tuned pilot evaluation and contamination status unavailable."
-    st.caption(
-        "Results are a pilot on Dhaka imagery. "
-        + consistency
-        + " "
-        + evaluation_status
-    )
 
 
 @st.dialog(ui_copy.ABOUT_TITLE)
@@ -220,9 +138,16 @@ def main() -> None:
 
     selected_classes, confidence_threshold = _render_sidebar()
 
-    tab_image, tab_video, tab_reliability, tab_evaluation, tab_history = st.tabs(
-        ["Image", "Video", "Reliability", "Evaluation", "History"]
+    tab_labels = ["Image", "Video", "Reliability", "Check a count", "History"]
+    if os.getenv("TRAFFICLENS_AUTHOR") == "1":
+        tab_labels.append("Benchmark")
+    previous_tab = st.session_state.get("trafficlens_dashboard_tabs")
+    if previous_tab not in tab_labels:
+        st.session_state["trafficlens_dashboard_tabs"] = tab_labels[0]
+    tab_values = st.tabs(
+        tab_labels, key="trafficlens_dashboard_tabs", on_change="rerun"
     )
+    tab_image, tab_video, tab_reliability, tab_check, tab_history = tab_values[:5]
     with tab_image:
         limit_mb = config.MAX_UPLOAD_BYTES // (1024 * 1024)
         uploaded_file = st.file_uploader(
@@ -271,8 +196,13 @@ def main() -> None:
             uploaded_file, selected_classes, confidence_threshold, sliced,
             get_reliability_detectors,
         )
-    with tab_evaluation:
-        evaluation_tab.render()
+    with tab_check:
+        from app.ui import check_tab
+
+        check_tab.render(get_reliability_detectors, get_finetuned_detector)
+    if len(tab_values) > 5:
+        with tab_values[5]:
+            evaluation_tab.render()
     with tab_history:
         history_tab.render()
 

@@ -21,7 +21,7 @@ before sessions begin.
 | Section | Minutes |
 |---|---:|
 | Welcome and consent | 2 |
-| Tasks 1–7 | 14 |
+| Tasks 1–8 | 14 |
 | SUS | 3 |
 | Closing | 1 |
 
@@ -49,9 +49,12 @@ finishes the requested result.
 6. **Open About and find the limits**
    - Prompt: "Open About and find the limits of the app."
    - Observe whether About is discoverable and the limits are understandable.
-7. **Open a saved run and enter a corrected count**
-   - Prompt: "Open a saved run and enter a corrected count."
-   - Observe whether History navigation and the review or correction form are clear.
+7. **Check a count and save it**
+   - Prompt: "Process an image, enter your own count, compare the result, and save the check."
+   - Observe whether model outputs stay hidden until Compare and whether the saved check is clear.
+8. **Open a saved run for checking**
+   - Prompt: "In History, choose a saved run to check and upload its original image."
+   - Observe whether the button selects the expected run and the matching-file requirement is clear.
 
 ## Observation sheet
 
@@ -65,7 +68,8 @@ Use one copy per participant. "Completed" means yes or no.
 | 4. Read one live vehicle type | | | | |
 | 5. Read the latest plate, then mask plates | | | | |
 | 6. Open About and find the limits | | | | |
-| 7. Open a saved run and enter a corrected count | | | | |
+| 7. Process an image, enter your count, compare, and save | | | | |
+| 8. Open a saved run for checking | | | | |
 
 For the `Errors` column, record actions that required a correction or help.
 For the `Quotes` column, write short, non-identifying participant words.

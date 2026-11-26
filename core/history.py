@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .checks import CHECK_CATEGORIES
 
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 3
 
 
 def _database_path(path: Path | None) -> Path:
@@ -155,7 +156,52 @@ def migrate(path: Path | None = None) -> int:
                     "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
                     (2, _utc_now()),
                 )
-            return max(applied | {1, 2})
+            if 3 not in applied:
+                video_columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(video_runs)")
+                }
+                for column, declaration in (
+                    ("model", "TEXT NOT NULL DEFAULT ''"),
+                    ("counts_by_class", "TEXT NOT NULL DEFAULT '{}'"),
+                    ("rickshaw_mode", "INTEGER NOT NULL DEFAULT 0"),
+                    ("confidence", "REAL"),
+                ):
+                    if column not in video_columns:
+                        connection.execute(
+                            f"ALTER TABLE video_runs ADD COLUMN {column} {declaration}"
+                        )
+                connection.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS checks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        run_id TEXT NOT NULL,
+                        timestamp_utc TEXT NOT NULL,
+                        counts TEXT NOT NULL,
+                        not_sure TEXT NOT NULL DEFAULT '{}',
+                        reviewer TEXT NOT NULL DEFAULT 'user',
+                        note TEXT NOT NULL DEFAULT '',
+                        source_correction_id INTEGER UNIQUE
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_checks_run_id ON checks(run_id);
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO checks (
+                        run_id, timestamp_utc, counts, not_sure,
+                        reviewer, note, source_correction_id
+                    )
+                    SELECT run_id, timestamp_utc, corrected_counts, '{}',
+                        reviewer, note, id
+                    FROM corrections
+                    """
+                )
+                connection.execute(
+                    "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
+                    (3, _utc_now()),
+                )
+            return max(applied | {1, 2, 3})
     except HistoryStoreError:
         raise
     except sqlite3.DatabaseError as error:
@@ -324,6 +370,10 @@ def record_video_run(run: dict[str, Any], path: Path | None = None) -> RunWriteR
         int(bool(run["plate_reading_enabled"])),
         int(run["plates_read"]),
         int(run["plates_not_legible"]),
+        str(run.get("model", "")),
+        json.dumps(run.get("counts_by_class", {}), separators=(",", ":"), sort_keys=True),
+        int(bool(run.get("rickshaw_mode", False))),
+        None if run.get("confidence") is None else float(run["confidence"]),
     )
     try:
         migrate(path)
@@ -338,11 +388,16 @@ def record_video_run(run: dict[str, Any], path: Path | None = None) -> RunWriteR
                     source_note, settings_sha256, line_start, line_end, start_s,
                     end_s, partial, frames_processed, inbound, outbound,
                     track_count, fragment_count, plate_reading_enabled,
-                    plates_read, plates_not_legible
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    plates_read, plates_not_legible, model, counts_by_class,
+                    rickshaw_mode, confidence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_key) DO UPDATE SET
                     input_filename = excluded.input_filename,
-                    source_note = excluded.source_note
+                    source_note = excluded.source_note,
+                    model = excluded.model,
+                    counts_by_class = excluded.counts_by_class,
+                    rickshaw_mode = excluded.rickshaw_mode,
+                    confidence = excluded.confidence
                 """,
                 values,
             )
@@ -378,6 +433,9 @@ def list_video_runs(path: Path | None = None) -> list[dict[str, Any]]:
                     **dict(row),
                     "line_start": json.loads(row["line_start"]),
                     "line_end": json.loads(row["line_end"]),
+                    "counts_by_class": _decode_json(
+                        row["counts_by_class"], {}
+                    ),
                 }
                 for row in rows
             ]
@@ -385,6 +443,236 @@ def list_video_runs(path: Path | None = None) -> list[dict[str, Any]]:
         raise HistoryStoreError(
             "Video history could not be read from the local database."
         ) from error
+
+
+def get_video_run(run_id: str, path: Path | None = None) -> dict[str, Any] | None:
+    """Return one video run without media or plate content."""
+    for run in list_video_runs(path):
+        if run["id"] == run_id:
+            return run
+    return None
+
+
+def get_check_run(
+    run_id: str,
+    kind: str,
+    path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Return only the media metadata and count outputs needed for a user check."""
+    if kind == "image":
+        run = get_run(run_id, path)
+        if run is None:
+            return None
+        model_results = []
+        for result in run.get("model_results", []):
+            name = str(result["model"])
+            model_results.append(
+                {
+                    "model": name,
+                    "counts_by_class": _decode_json(
+                        result["counts_by_class"], {}
+                    ),
+                    "rickshaw_only": (
+                        name == config.FINETUNED_MODEL_DISPLAY_NAME
+                    ),
+                }
+            )
+        return {
+            "id": run["id"],
+            "kind": "image",
+            "timestamp_utc": run["timestamp_utc"],
+            "input_filename": run["input_filename"],
+            "media_sha256": run["image_sha256"],
+            "mode": run["mode"],
+            "selected_classes": _decode_json(run["selected_classes"], []),
+            "threshold": float(run["threshold"]),
+            "rickshaw_mode": bool(run["rickshaw_mode"]),
+            "count_range_min": run.get("count_range_min"),
+            "count_range_max": run.get("count_range_max"),
+            "model_results": model_results,
+        }
+    if kind == "video":
+        run = get_video_run(run_id, path)
+        if run is None:
+            return None
+        counts = run.get("counts_by_class") or {}
+        model_results = []
+        if counts and run.get("model"):
+            model_results.append(
+                {
+                    "model": run["model"],
+                    "counts_by_class": {
+                        name: int(counts.get(name, 0) or 0)
+                        for name in CHECK_CATEGORIES
+                        if name != "rickshaw" or not run["rickshaw_mode"]
+                    },
+                    "rickshaw_only": False,
+                }
+            )
+            if run["rickshaw_mode"]:
+                model_results[0]["counts_by_class"]["rickshaw"] = 0
+                model_results.append(
+                    {
+                        "model": config.FINETUNED_MODEL_DISPLAY_NAME,
+                        "counts_by_class": {
+                            "rickshaw": int(counts.get("rickshaw", 0) or 0)
+                        },
+                        "rickshaw_only": True,
+                    }
+                )
+        return {
+            "id": run["id"],
+            "kind": "video",
+            "timestamp_utc": run["timestamp_utc"],
+            "input_filename": run["input_filename"],
+            "media_sha256": run["content_sha256"],
+            "start_s": run["start_s"],
+            "end_s": run["end_s"],
+            "confidence": run.get("confidence"),
+            "rickshaw_mode": bool(run["rickshaw_mode"]),
+            "model_results": model_results,
+        }
+    raise ValueError("Check source kind must be 'image' or 'video'.")
+
+
+def save_check(
+    run_id: str,
+    counts: dict[str, int | None],
+    not_sure: dict[str, bool],
+    path: Path | None = None,
+) -> int:
+    """Append one user-reported check without modifying its run or model outputs."""
+    if set(counts) != set(CHECK_CATEGORIES):
+        raise ValueError("A check must provide every displayed category.")
+    if set(not_sure) != set(CHECK_CATEGORIES) or any(
+        not isinstance(value, bool) for value in not_sure.values()
+    ):
+        raise ValueError("Every category must have a Not sure flag.")
+    if any(
+        value is not None
+        and (isinstance(value, bool) or not isinstance(value, int) or value < 0)
+        for value in counts.values()
+    ):
+        raise ValueError("Entered counts must be non-negative whole numbers or empty.")
+    if not any(
+        counts[name] is not None and not_sure[name] is False
+        for name in CHECK_CATEGORIES
+    ):
+        raise ValueError("Enter at least one count that is not marked Not sure.")
+    if path is None and config.DATABASE_URL:
+        from . import postgres_history
+        try:
+            return postgres_history.save_check(run_id, counts, not_sure)
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError("The check could not be saved to PostgreSQL history.") from error
+    path = _database_path(path)
+    try:
+        migrate(path)
+        with _connect(path) as connection:
+            exists = connection.execute(
+                """
+                SELECT 1 FROM runs WHERE id = ?
+                UNION ALL
+                SELECT 1 FROM video_runs WHERE id = ?
+                LIMIT 1
+                """,
+                (run_id, run_id),
+            ).fetchone()
+            if exists is None:
+                raise HistoryStoreError("The selected run no longer exists; check was not saved.")
+            cursor = connection.execute(
+                """
+                INSERT INTO checks (
+                    run_id, timestamp_utc, counts, not_sure, reviewer, note
+                ) VALUES (?, ?, ?, ?, 'user', '')
+                """,
+                (
+                    run_id,
+                    _utc_now(),
+                    json.dumps(counts, separators=(",", ":"), sort_keys=True),
+                    json.dumps(not_sure, separators=(",", ":"), sort_keys=True),
+                ),
+            )
+            return int(cursor.lastrowid)
+    except sqlite3.IntegrityError as error:
+        raise HistoryStoreError("The check could not be attached to its selected run.") from error
+    except (sqlite3.DatabaseError, OSError) as error:
+        raise HistoryStoreError("The check could not be appended to local history.") from error
+
+
+def list_checks(path: Path | None = None) -> list[dict[str, Any]]:
+    """List saved user checks with model outputs for their associated runs."""
+    if path is None and config.DATABASE_URL:
+        from . import postgres_history
+        try:
+            return postgres_history.list_checks()
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError(str(error)) from error
+    path = _database_path(path)
+    try:
+        migrate(path)
+        with _connect(path) as connection:
+            rows = connection.execute(
+                """
+                SELECT id, run_id, timestamp_utc, counts, not_sure, reviewer,
+                    note, source_correction_id
+                FROM checks ORDER BY timestamp_utc DESC, id DESC
+                """
+            ).fetchall()
+        output = []
+        for row in rows:
+            record = dict(row)
+            run = get_check_run(record["run_id"], "image", path)
+            if run is None:
+                run = get_check_run(record["run_id"], "video", path)
+            record.update(
+                {
+                    "counts": _decode_json(record["counts"], {}),
+                    "not_sure": _decode_json(record["not_sure"], {}),
+                    "run": run,
+                    "input_filename": (
+                        run["input_filename"] if run is not None else "Unavailable"
+                    ),
+                    "kind": run["kind"] if run is not None else "unavailable",
+                    "model_results": (
+                        run["model_results"] if run is not None else []
+                    ),
+                }
+            )
+            output.append(record)
+        return output
+    except HistoryStoreError:
+        raise
+    except (sqlite3.DatabaseError, OSError, json.JSONDecodeError) as error:
+        raise HistoryStoreError("Saved checks could not be read from history.") from error
+
+
+def delete_check(check_id: int, path: Path | None = None) -> None:
+    """Delete one saved check and its migrated legacy source, if present."""
+    if path is None and config.DATABASE_URL:
+        from . import postgres_history
+        try:
+            return postgres_history.delete_check(check_id)
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError(str(error)) from error
+    path = _database_path(path)
+    try:
+        migrate(path)
+        with _connect(path) as connection:
+            row = connection.execute(
+                "SELECT source_correction_id FROM checks WHERE id = ?",
+                (check_id,),
+            ).fetchone()
+            if row is None:
+                return
+            connection.execute("DELETE FROM checks WHERE id = ?", (check_id,))
+            if row["source_correction_id"] is not None:
+                connection.execute(
+                    "DELETE FROM corrections WHERE id = ?",
+                    (row["source_correction_id"],),
+                )
+    except (sqlite3.DatabaseError, OSError) as error:
+        raise HistoryStoreError("The selected check could not be deleted.") from error
 
 
 def list_runs(
@@ -470,6 +758,7 @@ def delete_run(run_id: str, path: Path | None = None) -> None:
     try:
         migrate(path)
         with _connect(path) as connection:
+            connection.execute("DELETE FROM checks WHERE run_id = ?", (run_id,))
             connection.execute("DELETE FROM runs WHERE id = ?", (run_id,))
     except (sqlite3.DatabaseError, OSError) as error:
         raise HistoryStoreError("The selected history run could not be deleted.") from error
@@ -484,6 +773,7 @@ def clear_history(path: Path | None = None) -> None:
     try:
         migrate(path)
         with _connect(path) as connection:
+            connection.execute("DELETE FROM checks")
             connection.execute("DELETE FROM video_runs")
             connection.execute("DELETE FROM runs")
     except (sqlite3.DatabaseError, OSError) as error:

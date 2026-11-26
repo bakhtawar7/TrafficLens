@@ -228,7 +228,7 @@ def _record_image_history(
     confidence_threshold: float,
     results: list[CountResult],
     rickshaw_mode: bool,
-) -> None:
+) -> str | None:
     """Persist a deduplicated image run without allowing history errors to block counting."""
     settings_hash = hashlib.sha256(config.FINAL_SETTINGS_JSON.read_bytes()).hexdigest()
     if rickshaw_mode:
@@ -239,7 +239,7 @@ def _record_image_history(
             f"{settings_hash}|{fine_settings_hash}".encode("ascii")
         ).hexdigest()
     try:
-        history.record_run(
+        recorded = history.record_run(
             {
                 "input_filename": filename,
                 "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
@@ -262,11 +262,44 @@ def _record_image_history(
                 for result in results
             ],
         )
+        return recorded.run_id
     except history.HistoryStoreError as error:
         st.warning(
             f"History could not be saved ({error}). Counting still works; "
             "check data/history.db permissions and close other database users."
         )
+        return None
+
+
+def _set_check_latest_image(
+    run_id: str | None,
+    filename: str,
+    image_bytes: bytes,
+    image_bgr: np.ndarray,
+    results: list[CountResult],
+    *,
+    rickshaw_mode: bool,
+) -> None:
+    st.session_state["check_latest_source"] = {
+        "run_id": run_id,
+        "kind": "image",
+        "input_filename": filename,
+        "media_sha256": hashlib.sha256(image_bytes).hexdigest(),
+        "frame_bgr": image_bgr.copy(),
+        "model_results": [
+            {
+                "model": result.model_name,
+                "counts_by_class": dict(result.counts_by_class),
+                "rickshaw_only": result.model_name
+                == config.FINETUNED_MODEL_DISPLAY_NAME,
+            }
+            for result in results
+        ],
+        "detections": [
+            detection for result in results for detection in result.detections
+        ],
+        "rickshaw_mode": rickshaw_mode,
+    }
 
 
 def _count_with_pretrained_fallback(
@@ -725,7 +758,7 @@ def render(
         _render_metrics(result)
         if density_enabled:
             _render_density_heatmap(image_bgr, result)
-        _record_image_history(
+        run_id = _record_image_history(
             uploaded_file.name,
             data,
             image_bgr,
@@ -733,6 +766,10 @@ def render(
             float(confidence_threshold),
             [result],
             False,
+        )
+        _set_check_latest_image(
+            run_id, uploaded_file.name, data, image_bgr, [result],
+            rickshaw_mode=False,
         )
         _render_zone_analysis(
             image_bgr, result, selected_classes, confidence_threshold,
@@ -844,7 +881,7 @@ def render(
             image_bgr.shape[0],
             (time.perf_counter() - started) * 1000.0,
         )
-        _record_image_history(
+        run_id = _record_image_history(
             uploaded_file.name,
             data,
             image_bgr,
@@ -852,6 +889,10 @@ def render(
             float(confidence_threshold),
             [result, fine_result],
             True,
+        )
+        _set_check_latest_image(
+            run_id, uploaded_file.name, data, image_bgr, [result, fine_result],
+            rickshaw_mode=True,
         )
         summary_path = config.RESULTS_DIR / "finetuned_summary.json"
         summary = (

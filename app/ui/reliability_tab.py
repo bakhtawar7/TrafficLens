@@ -12,6 +12,7 @@ which lives on the Evaluation tab.
 """
 from __future__ import annotations
 
+import hashlib
 import time
 
 import pandas as pd
@@ -123,11 +124,6 @@ def _render_needs_review(feature_row: dict) -> dict:
     st.markdown("**Needs review**")
     st.metric("Predicted counting error", f"{prediction['predicted_error']:.2f} vehicles")
     st.metric("Needs review flag", "Yes" if prediction["flagged"] else "No")
-    st.markdown(
-        f'<span class="tl-status-chip" title="{ui_copy.EXPERIMENTAL_TOOLTIP}">'
-        f'{ui_copy.EXPERIMENTAL_LABEL}</span>',
-        unsafe_allow_html=True,
-    )
     return {
         "flag_status": "flagged" if prediction["flagged"] else "not flagged",
         "flag_source": str(configuration["source"]),
@@ -146,7 +142,7 @@ def _record_reliability_history(
     inference_ms_by_model: dict[str, float],
     report: ReliabilityReport,
     flag_record: dict,
-) -> None:
+) -> str | None:
     """Save displayed model results and signals once; history failures are non-fatal."""
     import hashlib
     import statistics
@@ -155,7 +151,7 @@ def _record_reliability_history(
     pair_values = [pair.agreement for pair in report.pairs]
     setting_hash = hashlib.sha256(config.FINAL_SETTINGS_JSON.read_bytes()).hexdigest()
     try:
-        history.record_run(
+        recorded = history.record_run(
             {
                 "input_filename": uploaded_file.name,
                 "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
@@ -212,11 +208,13 @@ def _record_reliability_history(
                 **flag_record,
             },
         )
+        return recorded.run_id
     except history.HistoryStoreError as error:
         st.warning(
             f"History could not be saved ({error}). Model comparison still works; "
             "check data/history.db permissions and close other database users."
         )
+        return None
 
 
 def _render_counts(rows: list[dict], selected_classes: list[str]) -> None:
@@ -227,11 +225,6 @@ def _render_counts(rows: list[dict], selected_classes: list[str]) -> None:
 
     totals = [row["Total"] for row in rows]
     low, high = min(totals), max(totals)
-    st.markdown(
-        f'<span class="tl-status-chip" title="{ui_copy.EXPERIMENTAL_TOOLTIP}">'
-        f'{ui_copy.EXPERIMENTAL_LABEL}</span>',
-        unsafe_allow_html=True,
-    )
     columns = st.columns(3)
     with columns[0]:
         components.stat_card("Lowest model total", low)
@@ -381,7 +374,7 @@ def render(uploaded_file, selected_classes, confidence_threshold, sliced, get_de
         raw_by_model, image_bgr, confidence=config.DEFAULT_CONFIDENCE
     )
     flag_record = _render_needs_review(feature_row)
-    _record_reliability_history(
+    run_id = _record_reliability_history(
         uploaded_file,
         data,
         image_bgr,
@@ -393,3 +386,27 @@ def render(uploaded_file, selected_classes, confidence_threshold, sliced, get_de
         built,
         flag_record,
     )
+    st.session_state["check_latest_source"] = {
+        "run_id": run_id,
+        "kind": "image",
+        "input_filename": uploaded_file.name,
+        "media_sha256": hashlib.sha256(data).hexdigest(),
+        "frame_bgr": image_bgr.copy(),
+        "model_results": [
+            {
+                "model": row["Model"],
+                "counts_by_class": {
+                    name: int(row.get(name, 0))
+                    for name in config.TARGET_CLASS_NAMES
+                },
+                "rickshaw_only": False,
+            }
+            for row in rows
+        ],
+        "detections": [
+            detection
+            for model_detections in detections_by_model.values()
+            for detection in model_detections
+        ],
+        "rickshaw_mode": False,
+    }

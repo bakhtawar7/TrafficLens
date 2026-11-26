@@ -21,7 +21,7 @@ from core.detector import Detection  # noqa: E402
 
 APP_ENTRY = str(ROOT / "app" / "main.py")
 
-TAB_LABELS = ["Image", "Video", "Reliability", "Evaluation", "History"]
+TAB_LABELS = ["Image", "Video", "Reliability", "Check a count", "History"]
 
 BANNED_SCREEN_WORDS = (
     "pilot", "n=", "scenes", "bootstrap", "paired", "consistency",
@@ -110,15 +110,12 @@ def app(monkeypatch, tmp_path):
     FakeYolo.thresholds = []
     monkeypatch.setattr("core.detector.YoloDetector", FakeYolo)
     monkeypatch.setattr("core.detector.build_detector", fake_build_detector)
-    # Keep the dashboard hermetic. The Evaluation tab goes live when
-    # results/evaluation_table.csv exists, but that file is an untracked benchmark
-    # output, so whether it happens to be on disk must not change these tests. Point
-    # the paths at a non-existent temp file; tests that want the populated branch
-    # override them explicitly.
+    # Keep benchmark files hermetic even when the author-only tab is enabled below.
     monkeypatch.setattr("core.config.EVALUATION_TABLE_CSV", tmp_path / "missing_table.csv")
     monkeypatch.setattr("core.config.EVALUATION_SUMMARY_JSON", tmp_path / "missing_summary.json")
     monkeypatch.setattr("core.config.HISTORY_DB", tmp_path / "history.db")
     monkeypatch.setattr("core.config.DATABASE_URL", None)
+    monkeypatch.delenv("TRAFFICLENS_AUTHOR", raising=False)
     monkeypatch.setattr(
         "app.ui.reliability_tab.PREDICTOR_REPORT_PATH",
         tmp_path / "missing_predictor_report.json",
@@ -142,12 +139,175 @@ def metrics_of(app) -> dict[str, str]:
     return {metric.label: str(metric.value) for metric in app.metric}
 
 
-def test_shell_renders_the_five_week_one_tabs(app) -> None:
+def test_shell_renders_user_facing_tabs_without_benchmark(app) -> None:
     app.run()
     assert not app.exception
     assert [tab.label for tab in app.tabs[:5]] == TAB_LABELS
     assert app.title[0].value == "TrafficLens"
     assert all("RT-DETR-L" not in element.value for element in app.sidebar.markdown)
+
+
+def test_author_benchmark_tab_is_gated_by_environment(app, monkeypatch) -> None:
+    monkeypatch.setenv("TRAFFICLENS_AUTHOR", "1")
+    app.run()
+    assert not app.exception
+    assert [tab.label for tab in app.tabs] == [*TAB_LABELS, "Benchmark"]
+
+
+def test_check_count_starts_blind_with_empty_inputs_and_disabled_compare(app) -> None:
+    uploaded(app)
+    app.session_state["trafficlens_dashboard_tabs"] = "Check a count"
+    app.run()
+    check_page = app.tabs[3]
+    assert all(field.value is None for field in check_page.number_input)
+    compare = next(button for button in check_page.button if button.label == "Compare")
+    assert compare.disabled
+    assert not check_page.dataframe
+    assert any(
+        item.value == "No checks yet. Process an image, then enter your count."
+        for item in check_page.markdown
+    )
+    assert not any("From your" in item.value for item in check_page.markdown)
+
+
+def test_check_count_reveals_outputs_only_after_compare(app) -> None:
+    uploaded(app)
+    app.session_state["trafficlens_dashboard_tabs"] = "Check a count"
+    app.run()
+    check_page = app.tabs[3]
+    assert not check_page.dataframe
+    compare = next(button for button in check_page.button if button.label == "Compare")
+    assert compare.disabled
+
+    next(field for field in check_page.number_input if field.label == "Car").set_value(3).run()
+    compare = next(button for button in app.tabs[3].button if button.label == "Compare")
+    assert not compare.disabled
+    assert not app.tabs[3].dataframe
+
+    compare.click().run()
+
+    check_page = app.tabs[3]
+    assert check_page.dataframe
+    assert any(
+        "YOLOv8n counted" in item.value
+        for item in check_page.markdown
+    )
+    detections = next(
+        toggle for toggle in check_page.toggle
+        if toggle.label == "Show detections"
+    )
+    assert detections.value is False
+
+
+def test_saving_a_check_updates_the_saved_checks_and_average(app) -> None:
+    uploaded(app)
+    app.session_state["trafficlens_dashboard_tabs"] = "Check a count"
+    app.run()
+    check_page = app.tabs[3]
+    next(field for field in check_page.number_input if field.label == "Car").set_value(3).run()
+    next(button for button in app.tabs[3].button if button.label == "Compare").click().run()
+    next(
+        button for button in app.tabs[3].button
+        if button.label == "Save this check"
+    ).click().run()
+
+    checks = history.list_checks(config.HISTORY_DB)
+    assert len(checks) == 1
+    assert checks[0]["counts"]["car"] == 3
+    assert any(
+        "From your 1 checks" in item.value
+        for item in app.tabs[3].markdown
+    )
+    assert any(item.value == "Check saved." for item in app.tabs[3].success)
+    assert any(
+        button.label == "Export CSV"
+        for button in app.tabs[3].download_button
+    )
+
+    next(
+        button for button in app.tabs[3].button
+        if button.label == "Delete"
+    ).click().run()
+    assert history.list_checks(config.HISTORY_DB) == []
+    assert any(
+        item.value == "No checks yet. Process an image, then enter your count."
+        for item in app.tabs[3].markdown
+    )
+
+
+def test_history_check_count_opens_check_tab_with_the_selected_run(app) -> None:
+    uploaded(app)
+    run_id = history.list_runs(config.HISTORY_DB)[0]["id"]
+
+    check_button = next(
+        button for button in app.tabs[4].button if button.label == "Check count"
+    )
+    check_button.click().run()
+
+    assert app.session_state["trafficlens_dashboard_tabs"] == "Check a count"
+    assert app.session_state["check_source_selector"] == f"image:{run_id}"
+
+
+def test_benchmark_results_stay_hidden_even_when_files_exist(
+    app, monkeypatch, tmp_path
+) -> None:
+    table = tmp_path / "evaluation_table.csv"
+    table.write_text(
+        "Item,Condition,Ground Truth,YOLOv8n,YOLOv8s,Actual Error\n"
+        "synthetic,day,98731,98732,98733,98734\n",
+        encoding="utf-8",
+    )
+    summary = tmp_path / "summary.json"
+    summary.write_text(
+        '{"items":{"evaluated":1},"model_mae":{"YOLOv8n":{"covered":{"mae":98735}}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("core.config.EVALUATION_TABLE_CSV", table)
+    monkeypatch.setattr("core.config.EVALUATION_SUMMARY_JSON", summary)
+
+    app.run()
+
+    visible = "\n".join(
+        str(element.value)
+        for collection in (app.markdown, app.caption, app.metric, app.dataframe)
+        for element in collection
+    )
+    assert "Benchmark" not in [tab.label for tab in app.tabs]
+    assert "9873" not in visible
+
+
+def test_user_check_strings_exclude_benchmark_and_project_status(app) -> None:
+    app.run()
+    check_page = app.tabs[3]
+    visible_parts = []
+    for collection_name in (
+        "markdown", "caption", "info", "warning", "error", "success",
+        "button", "toggle", "checkbox", "number_input", "selectbox",
+        "file_uploader",
+    ):
+        for element in getattr(check_page, collection_name):
+            visible_parts.extend(
+                str(value)
+                for value in (
+                    getattr(element, "value", None),
+                    getattr(element, "label", None),
+                    getattr(element, "help", None),
+                )
+                if value is not None
+            )
+    visible = "\n".join(visible_parts).casefold()
+    for word in (
+        "pilot",
+        "audited",
+        "scenes",
+        "provisional",
+        "hypothesis",
+        "labeller",
+        "accuracy",
+        "correct",
+        "wrong",
+    ):
+        assert word not in visible
 
 
 def test_shell_starts_with_collapsed_sidebar_and_no_mock_samples() -> None:
@@ -435,8 +595,8 @@ def test_image_tab_counts_an_uploaded_image(app) -> None:
     assert counts["Total vehicles"] == "5"
     assert "Inference (ms)" not in counts
     assert (counts["Car"], counts["Motorcycle"], counts["Bus"], counts["Truck"]) == ("2", "1", "1", "1")
-    assert len(app.image) == 12, (
-        "original, annotated, and five thumbnails with enlarge views should render by default"
+    assert len(app.image) == 13, (
+        "original, annotated, check preview, and five thumbnails with enlarge views should render by default"
     )
     assert any("Traffic panel" in item.value for item in app.markdown)
     assert counts["Vehicles detected"] == "5"
@@ -455,7 +615,7 @@ def test_image_density_view_is_available_as_an_options_toggle(app) -> None:
     density_toggle.set_value(True).run()
     assert not app.exception
     assert any("Descriptive visualisation, not a measurement." in item.value for item in app.caption)
-    assert len(app.image) == 13
+    assert len(app.image) == 14
 
 
 def test_image_plate_toggle_is_opt_in_and_panel_masks_text(app, monkeypatch) -> None:
@@ -525,7 +685,7 @@ def test_finetuned_toggle_is_off_by_default_and_does_not_change_base_counts(app)
     after_toggle = metrics_of(app)
     assert after_toggle["Rickshaw count (fine tuned)"] == "1"
     assert after_toggle["Total vehicles"] == "5"
-    assert len(app.image) == 15, (
+    assert len(app.image) == 16, (
         "original, annotated, fine-tuned visualisation, and reconciled "
         "thumbnails with enlarge views render while Density view is off"
     )
@@ -569,9 +729,8 @@ def test_confidence_slider_is_passed_through_to_the_detector(app) -> None:
 
 def test_rapid_threshold_changes_use_the_latest_value(app) -> None:
     uploaded(app)
-    slider = app.sidebar.slider[0]
     for threshold in (0.55, 0.90, 0.15):
-        slider.set_value(threshold).run()
+        app.sidebar.slider[0].set_value(threshold).run()
     assert FakeYolo.thresholds[-1] == pytest.approx(0.15)
     assert metrics_of(app)["Total vehicles"] == "5"
 
@@ -746,9 +905,10 @@ def test_reliability_does_not_show_flag_when_h1_verdict_is_missing(app, tmp_path
 # ---------------------------------------------------------------------------
 # Evaluation tab
 # ---------------------------------------------------------------------------
-def test_evaluation_tab_keeps_placeholder_without_a_table(app) -> None:
+def test_evaluation_tab_keeps_placeholder_without_a_table(app, monkeypatch) -> None:
+    monkeypatch.setenv("TRAFFICLENS_AUTHOR", "1")
     app.run()
-    evaluation_page = app.tabs[3]
+    evaluation_page = app.tabs[5]
     assert [block.value for block in evaluation_page.markdown] == [
         "No evaluation results yet"
     ]
@@ -817,6 +977,7 @@ def test_evaluation_tab_renders_table_chart_and_agreement(tmp_path, monkeypatch)
     monkeypatch.setattr("core.config.RESULTS_DIR", tmp_path)
     monkeypatch.setattr("core.config.HISTORY_DB", tmp_path / "history.db")
     monkeypatch.setattr("core.config.DATABASE_URL", None)
+    monkeypatch.setenv("TRAFFICLENS_AUTHOR", "1")
     at = AppTest.from_file(APP_ENTRY, default_timeout=120)
     at.run()
     assert not at.exception
@@ -914,6 +1075,7 @@ def test_evaluation_tab_shows_the_refusal_when_every_row_was_rejected(tmp_path, 
     monkeypatch.setattr("core.config.EVALUATION_SUMMARY_JSON", summary)
     monkeypatch.setattr("core.config.HISTORY_DB", tmp_path / "history.db")
     monkeypatch.setattr("core.config.DATABASE_URL", None)
+    monkeypatch.setenv("TRAFFICLENS_AUTHOR", "1")
     at = AppTest.from_file(APP_ENTRY, default_timeout=120)
     at.run()
     assert not at.exception

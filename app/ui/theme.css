@@ -46,13 +46,16 @@ body,
 [class*="st-key-page_header"] {
     background: var(--tl-topbar);
     border-bottom: 1px solid var(--tl-card-border);
+    box-sizing: border-box;
     margin: 0 -24px 12px;
-    padding: 8px 24px;
+    min-height: 64px;
+    padding: 10px 24px;
 }
 
 [class*="st-key-page_header"] [data-testid="stHorizontalBlock"] {
     align-items: center;
     display: grid !important;
+    gap: 12px;
     grid-template-columns: minmax(0, 1fr) auto;
 }
 
@@ -67,6 +70,17 @@ body,
 
 [class*="st-key-page_header"] [data-testid="stMarkdownContainer"] {
     margin-bottom: 0;
+    min-width: 0;
+}
+
+[class*="st-key-page_header"] h1 {
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+}
+
+[class*="st-key-page_header"] [data-testid="stButton"] button {
+    max-width: 100%;
+    white-space: normal;
 }
 
 .tl-brand-row {
@@ -108,7 +122,9 @@ body,
     border-bottom: 1px solid var(--tl-card-border);
     gap: 8px;
     margin: 0 -24px 20px;
+    overflow-x: auto;
     padding: 8px 24px;
+    scrollbar-width: thin;
 }
 
 [data-baseweb="tab"],
@@ -117,8 +133,17 @@ body,
     border: 1px solid transparent;
     border-radius: 8px;
     color: var(--tl-muted);
+    flex: 0 0 auto;
+    max-width: 100%;
     min-height: 48px;
+    overflow-wrap: anywhere;
     padding: 10px 18px;
+    white-space: normal;
+}
+
+[data-baseweb="tab"] p,
+[role="tab"] p {
+    white-space: normal;
 }
 
 [data-baseweb="tab"][aria-selected="true"],
@@ -330,10 +355,13 @@ textarea:focus-visible,
     border: 1px solid var(--tl-control-border);
     border-radius: 999px;
     color: var(--tl-text);
-    display: inline-block;
+    display: inline-flex;
     font-size: 12px;
     font-weight: 600;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     padding: 4px 10px;
+    white-space: normal;
 }
 
 .tl-status-chip--read,
@@ -528,14 +556,16 @@ textarea:focus-visible,
     display: flex;
     font-size: 11px;
     gap: 7px;
-    white-space: nowrap;
+    flex-wrap: wrap;
+    max-width: 100%;
+    white-space: normal;
 }
 
 .tl-video-readout-value {
     color: var(--tl-text);
     max-width: 200px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+    white-space: normal;
 }
 
 .tl-video-status-dot {
@@ -557,9 +587,12 @@ textarea:focus-visible,
     font-size: 10px;
     left: 10px;
     letter-spacing: 0.05em;
+    max-width: calc(100% - 20px);
+    overflow-wrap: anywhere;
     padding: 4px 7px;
     position: absolute;
     top: 10px;
+    white-space: normal;
     z-index: 4;
 }
 
@@ -880,7 +913,6 @@ video {
     [role="tablist"] {
         margin-left: -16px;
         margin-right: -16px;
-        overflow-x: auto;
         padding-left: 16px;
         padding-right: 16px;
     }

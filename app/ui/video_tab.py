@@ -569,9 +569,9 @@ def _render_results(result, video_bytes: bytes, csv_bytes: bytes, encoding_used:
     )
 
 
-def _record_video_history(result, params: dict) -> str | None:
+def _record_video_history(result, params: dict) -> tuple[str | None, str | None]:
     try:
-        history.record_video_run(
+        recorded = history.record_video_run(
             {
                 "run_key": params["cache_key"],
                 "input_filename": params["input_filename"],
@@ -593,11 +593,20 @@ def _record_video_history(result, params: dict) -> str | None:
                 "plate_reading_enabled": bool(params.get("plate_mode")),
                 "plates_read": result.plates_read,
                 "plates_not_legible": result.plates_not_legible,
+                "model": result.model,
+                "confidence": result.confidence,
+                "rickshaw_mode": bool(params["rickshaw_mode"]),
+                "counts_by_class": {
+                    name: int(result.inbound_by_class.get(name, 0))
+                    + int(result.outbound_by_class.get(name, 0))
+                    for name in set(result.inbound_by_class)
+                    | set(result.outbound_by_class)
+                },
             }
         )
     except (history.HistoryStoreError, KeyError, TypeError, ValueError) as error:
-        return str(error)
-    return None
+        return None, str(error)
+    return recorded.run_id, None
 
 
 # ---------------------------------------------------------------------------
@@ -1371,7 +1380,10 @@ def _start_live_run(params: dict) -> dict:
             object.__setattr__(
                 result, "_stage_video_bytes", state["stage_video_bytes"]
             )
-            state["history_error"] = _record_video_history(result, params)
+            (
+                state["history_run_id"],
+                state["history_error"],
+            ) = _record_video_history(result, params)
             state["history_recorded"] = True
         except Exception as error:
             state["error"] = f"{type(error).__name__}: {error}"
@@ -1423,8 +1435,29 @@ def _render_completed_result(run: dict, params: dict) -> None:
         run["replay_frames"] = replay_frames
         run["replay_frame_numbers"] = replay_numbers
     if not run.get("history_recorded"):
-        run["history_error"] = _record_video_history(result, params)
+        run["history_run_id"], run["history_error"] = _record_video_history(
+            result, params
+        )
         run["history_recorded"] = True
+    if run.get("history_run_id"):
+        try:
+            check_run = history.get_check_run(run["history_run_id"], "video")
+        except history.HistoryStoreError as error:
+            st.warning(f"The video result could not be prepared for checking: {error}")
+            check_run = None
+        if check_run is not None:
+            frame = run.get("density_reference_frame")
+            st.session_state["check_latest_source"] = {
+                "run_id": run["history_run_id"],
+                "kind": "video",
+                "input_filename": params["input_filename"],
+                "media_sha256": params["content_hash"],
+                "frame_bgr": frame.copy() if frame is not None else None,
+                "start_s": check_run["start_s"],
+                "model_results": check_run["model_results"],
+                "detections": [],
+                "rickshaw_mode": bool(params["rickshaw_mode"]),
+            }
     run["csv_bytes"] = crossing_csv_with_source_note(
         run["csv_bytes"], params.get("source_note", result.source_note)
     )

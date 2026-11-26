@@ -111,7 +111,7 @@ def test_migration_is_repeatable_and_records_schema_version(tmp_path):
         versions = connection.execute(
             "SELECT version FROM schema_version ORDER BY version"
         ).fetchall()
-    assert versions == [(1,), (history.LATEST_SCHEMA_VERSION,)]
+    assert versions == [(1,), (2,), (history.LATEST_SCHEMA_VERSION,)]
 
 
 def test_video_history_stores_metadata_only_and_updates_source_note(tmp_path):
@@ -175,6 +175,7 @@ def test_clear_history_removes_runs_and_dependent_rows(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM reliability").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM corrections").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM video_runs").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM checks").fetchone()[0] == 0
 
 
 def _queued_run(
@@ -273,6 +274,113 @@ def test_corrections_are_append_only_latest_is_shown_and_labels_are_untouched(
     latest = history.review_queue(database)[0]["latest_correction"]
     assert latest["corrected_counts"] == second_counts
     assert labels.read_bytes() == before
+
+
+def test_v3_migration_copies_existing_corrections_without_removing_them(tmp_path):
+    database = tmp_path / "history.db"
+    written = history.record_run(_run(), _models(), path=database)
+    legacy_counts = {
+        name: index
+        for index, name in enumerate(history.config.LABEL_CLASS_NAMES)
+    }
+    history.save_correction(
+        written.run_id,
+        legacy_counts,
+        "reviewer",
+        "older note",
+        path=database,
+    )
+    with sqlite3.connect(database) as connection:
+        connection.execute("DROP TABLE checks")
+        connection.execute("DELETE FROM schema_version WHERE version = 3")
+
+    assert history.migrate(database) == history.LATEST_SCHEMA_VERSION
+
+    checks = history.list_checks(database)
+    assert len(checks) == 1
+    assert checks[0]["run_id"] == written.run_id
+    assert checks[0]["counts"] == legacy_counts
+    assert checks[0]["not_sure"] == {}
+    assert checks[0]["reviewer"] == "reviewer"
+    assert checks[0]["note"] == "older note"
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM corrections").fetchone()[0] == 1
+
+
+def test_user_checks_are_append_only_and_never_write_labels(tmp_path, monkeypatch):
+    database = tmp_path / "history.db"
+    labels = tmp_path / "LABELS.csv"
+    labels.write_text("item_id,car\nitem1,7\n", encoding="utf-8")
+    before = labels.read_bytes()
+    monkeypatch.setattr(history.config, "LABELS_CSV", labels)
+    written = history.record_run(_run(), _models(), path=database)
+    counts = {
+        "car": 2,
+        "bus": None,
+        "truck": 1,
+        "motorcycle": None,
+        "rickshaw": 3,
+        "other": None,
+    }
+    not_sure = {
+        "car": False,
+        "bus": True,
+        "truck": False,
+        "motorcycle": False,
+        "rickshaw": False,
+        "other": False,
+    }
+
+    first = history.save_check(written.run_id, counts, not_sure, path=database)
+    second = history.save_check(written.run_id, counts, not_sure, path=database)
+
+    saved = history.list_checks(database)
+    assert first != second
+    assert [item["id"] for item in saved] == [second, first]
+    assert saved[0]["counts"] == counts
+    assert saved[0]["not_sure"] == not_sure
+    assert labels.read_bytes() == before
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM checks").fetchone()[0] == 2
+
+
+def test_video_check_uses_crossing_counts_and_separates_rickshaw_result(tmp_path):
+    database = tmp_path / "history.db"
+    video = {
+        **_video_run(),
+        "model": "YOLOv8n",
+        "confidence": 0.25,
+        "rickshaw_mode": True,
+        "counts_by_class": {
+            "car": 2,
+            "bus": 1,
+            "rickshaw": 3,
+        },
+    }
+    written = history.record_video_run(video, path=database)
+
+    check_run = history.get_check_run(written.run_id, "video", path=database)
+
+    assert check_run is not None
+    assert check_run["model_results"] == [
+        {
+            "model": "YOLOv8n",
+            "counts_by_class": {
+                "car": 2,
+                "bus": 1,
+                "truck": 0,
+                "motorcycle": 0,
+                "other": 0,
+                "rickshaw": 0,
+            },
+            "rickshaw_only": False,
+        },
+        {
+            "model": history.config.FINETUNED_MODEL_DISPLAY_NAME,
+            "counts_by_class": {"rickshaw": 3},
+            "rickshaw_only": True,
+        },
+    ]
 
 
 def test_correction_comparison_and_aggregate_error_math(tmp_path):

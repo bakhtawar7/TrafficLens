@@ -3,8 +3,8 @@
 A 3–5 minute run sheet for demonstrating TrafficLens to a first-time audience.
 Timestamps are approximate; adjust to your machine's speed.
 
-No accuracy claims are made at any point. All results are described as pilot
-outputs on Dhaka imagery.
+Describe only the result and controls visible in the app. Do not make quality
+claims about model outputs or a participant's count.
 
 ---
 
@@ -34,17 +34,16 @@ outputs on Dhaka imagery.
    agreement for YOLOv8n and YOLOv8s. Say: "These are measured between two sizes
    in one model family, not against ground truth. Cross-family agreement is not
    available."
-5. Show the flag status.  Say: "This run has not been validated; the flag is
-   informational only, not a verdict on whether the count is correct."
+5. Show the available needs-review signal. Say: "This signal reflects model
+   agreement and does not change the displayed count."
 
 ---
 
 ## Segment 2 — Threshold change (1:00–1:30)
 
 1. Return to the sidebar.  Move the confidence threshold from 0.25 to 0.50.
-2. Watch the count update.  Explain: "Higher threshold removes lower-confidence
-   detections; the count usually falls.  Whether the lower or higher setting is
-   more correct depends on the scene and has not been evaluated here."
+2. Watch the count update. Explain: "Changing the threshold changes which
+   detections are included, so the count may change."
 
 ---
 
@@ -52,9 +51,8 @@ outputs on Dhaka imagery.
 
 1. Upload a **dense or night** sample image.
 2. On the Reliability tab, compare the two enabled YOLO sizes.
-3. Say: "The models disagree more on this image. The flag may be set to 'needs
-   review', which puts it at the top of the review queue.  It does not mean the
-   count is wrong; it means there is more uncertainty."
+3. Say: "The models disagree more on this image. The needs-review signal
+   reflects that difference."
 
 ---
 
@@ -64,10 +62,8 @@ outputs on Dhaka imagery.
 2. On the Image tab, scroll to the toggle "Rickshaw aware mode (fine tuned)" and
    turn it on.
 3. Point out the separate rickshaw detection box and the `Rickshaw count (fine tuned)`
-   metric.  Say: "This is a separate one-class pilot model.  It does not change the
-   pretrained count or reliability signals above.  It was fine-tuned on a user-supplied
-   archive whose licence is unverified; 49 of 75 test images overlap training data and
-   are excluded from its evaluation."
+   metric. Say: "This is a separate rickshaw result. It does not change the other
+   displayed model counts."
 4. Turn the toggle off.  Confirm the pretrained counts are unchanged.
 
 ---
@@ -75,7 +71,7 @@ outputs on Dhaka imagery.
 ## Segment 5 — Video upload, line placement, and totals (2:30–3:30)
 
 1. Click the **Video** tab.
-2. Read the honesty note aloud: "Video results are a demonstration, not an evaluation."
+2. Explain that video counts describe crossings observed during this run.
 3. Click "Upload a video file" and upload your demo clip. The local-processing/permission
    notice appears; optionally enter a source or licence note to include in run metadata
    and exports.
@@ -100,26 +96,24 @@ outputs on Dhaka imagery.
 
 ---
 
-## Segment 6 — Human correction through the review loop (3:30–4:15)
+## Segment 6 — Check a count yourself (3:30–4:15)
 
-1. Click the **History** tab and use the **Review queue** card on the right.
-2. Show the review queue.  Explain: "Flagged runs appear first.  The order within
-   flagged is by model disagreement."
-3. Select the first run.  Show that model counts and the count range are hidden until
-   reveal.
-4. Upload the matching image (must have the same SHA-256).  Enter a count for each
-   vehicle category.  Click **Reveal model results for comparison**.
-5. Show the signed-error table: how far each model was from the corrected count.  
-   Say: "This is not a measurement of model quality; it is one reviewer's count on
-   one image.  It is never written to LABELS.csv or used to change any model."
-6. Click **Save correction (append-only)**.
+1. Open **Check a count** and choose the latest image result.
+2. Count the visible vehicles yourself, entering one number per category. Leave any
+   uncertain category empty or mark **Not sure**.
+3. Point out that the model counts are hidden before comparison. Click **Compare**.
+4. Read the per-category differences and total comparison. Turn on **Show detections**
+   only after comparing.
+5. Click **Save this check** and point out the new row under **Your checks**.
+   Explain that the check is stored with this run and does not change its outputs.
 
 ---
 
 ## Segment 7 — History tab (4:15–4:45)
 
-1. Use the **Stored runs** card on the left.
-2. Show the filterable table of runs.  Open one run's detail view.
+1. Show the filterable table of runs.
+2. Click **Check count** on a saved row and confirm that **Check a count** opens with
+   that run selected.
 3. Click **Export history as CSV**.  Say: "This exports filenames, hashes, counts,
    and reliability metadata.  No image bytes are stored."
 4. If time allows, show the clear-history confirmation flow.
@@ -128,11 +122,8 @@ outputs on Dhaka imagery.
 
 ## Limitations (4:45–5:00)
 
-Point to the **Limitations** expander in the sidebar.  Read one or two items aloud.
-Finish with: "These results are a pilot on Dhaka street imagery. The labeller
-consistency and sample size are stated in the current pilot report. H1 is not tested
-and H2 is not testable with the current models: only two sizes in one architecture
-family are enabled. The fine-tuned model's training-data licence is unverified."
+Open **About** and mention: "Vehicle visibility, image quality, and tracking can affect
+counts. Check the listed limits and use the privacy controls for plate reading."
 
 ---
 
@@ -159,5 +150,5 @@ See `docs/screenshots.md` for the full list.  The minimum set for this script:
 | Video tab — first frame with line overlay | 5 |
 | Video tab — progress bar during processing | 5 |
 | Video tab — results with inbound/outbound metrics | 5 |
-| History tab — review queue and correction form | 6 |
+| Check a count — entered count, comparison, and saved row | 6 |
 | History tab — run detail view | 7 |

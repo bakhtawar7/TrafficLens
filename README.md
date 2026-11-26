@@ -6,8 +6,8 @@ TrafficLens is a vehicle-counting system for uploaded images and videos. It runs
 pretrained object detectors over supplied inputs, filters detections to the vehicle
 classes of interest, and produces per-class counts with annotated outputs. The
 application also includes model comparison, sliced inference, reliability measures,
-offline benchmark/evaluation tooling, a learned counting-error predictor, a blind
-review workflow, and local or PostgreSQL-backed run history.
+an offline benchmark available in the author-only Benchmark tab, a user-owned
+“Check a count” workflow, and local or PostgreSQL-backed run history.
 
 The system deliberately exposes its own uncertainty. Counting is only useful when the
 operator understands how far that count can be trusted, so every screen carries honest
@@ -37,7 +37,8 @@ real-world accuracy evaluation or has complete production validation.
 | Sliced (tiled) inference with class-aware merge | Built |
 | H2 agreement measures (count disagreement, class-aware box agreement) | Built |
 | Reliability tab: per model counts, count range, both agreement scores, sliced toggle | Built |
-| Evaluation tab: scored table, error by condition chart, labelling pass agreement | Built |
+| Check a count: blind entry, comparison, saved user checks | Built |
+| Author-only Benchmark tab: existing benchmark results and details | Built |
 | Warmup separated from load and inference timing | Built |
 | Threshold sweep derived from one low-threshold run | Built |
 | Detector comparison report (run_detectors) | Built |
@@ -47,7 +48,7 @@ real-world accuracy evaluation or has complete production validation.
 | Signed error, bias, and scene-level cluster bootstrap intervals | Built |
 | Blind manual count audit app (label_app) with atomic saves | Built |
 | Local run history with SQLite, filters, details, CSV export, and deletion | Built |
-| Blind review queue with append-only user corrections and CSV export | Built |
+| User checks with append-only records, averages, CSV export, and deletion | Built |
 | Label-free reliability feature table (build_features) | Built |
 | Metrics reference with every formula (`docs/metrics.md`) | Built |
 | Provenance-gated ByteTrack video line counting | Built |
@@ -70,9 +71,8 @@ real-world accuracy evaluation or has complete production validation.
 ## Installation
 
 TrafficLens targets Python 3.10 or newer. Its standard counting and reliability workflows
-use pretrained models; an optional, separate one-class rickshaw pilot is available in the
-Image tab. That experimental model does not replace pretrained counts or reliability
-signals. See `docs/rickshaw_model.md` for its provenance, contamination, and pilot limits.
+use pretrained models; the optional rickshaw-aware result is separate from those counts.
+See `docs/rickshaw_model.md` for details about that model.
 Create a clean virtual environment and install the pinned requirements.
 
 ```powershell
@@ -85,7 +85,7 @@ pip install -r requirements.txt
 The pretrained weights download automatically on first use and are cached in the project
 directory: `yolov8n.pt` and `yolov8s.pt` for the enabled YOLO detectors and `rtdetr-l.pt`
 for the retained RT-DETR-L implementation. They are excluded from version control by
-`.gitignore`. The default comparison and benchmark use the two enabled YOLO sizes.
+`.gitignore`.
 
 The two sizes expose sensitivity to model capacity; they do not provide architectural
 independence. RT-DETR-L was evaluated and excluded by the owner decision because of its
@@ -103,19 +103,36 @@ streamlit run app/main.py
 
 The browser opens the dashboard on `http://localhost:8501`. Upload an image, choose the
 classes to count, adjust the confidence slider, and the Image tab shows the annotated
-result, the counts, and the export downloads. The off-by-default **Rickshaw aware mode
-(fine tuned)** toggle runs the separate one-class pilot; it uses a distinct rickshaw box
-colour and exports its model name and weights hash. It cannot detect the other vehicle
-classes and does not change pretrained counts, ranges, agreement scores, or flags.
+result, counts, and export downloads. To compare a result with your own count, open
+**Check a count**, select the latest result or a saved History run (or upload a new image),
+and enter the categories you counted. Leave uncertain fields empty or mark **Not sure**.
+Press **Compare** to reveal the model outputs and differences; **Show detections** is
+available after that comparison. **Save this check** adds your report to **Your checks**,
+where it can be exported or deleted. These records do not change a model, setting, or
+benchmark data.
+
+The optional rickshaw-aware result is a separate model output. It does not replace the
+pretrained counts. For the image/video pipeline and related options, see the user guides
+linked below.
 The dashboard uses a shared navy-and-amber visual theme; the Video tab presents one
 fixed-ratio stage beside its traffic panel, with a temporary replay fallback when needed.
 The design references and annotated screen layouts are in
 [`docs/design/`](docs/design/) and [`docs/wireframe.md`](docs/wireframe.md).
-The History tab stores run metadata, filenames, hashes, counts, and comparison signals;
-it never stores image bytes. By default, history is stored in the ignored local
-`data/history.db`. When `DATABASE_URL` is configured, the same history interface uses
-PostgreSQL instead. See `docs/database_schema.md` for the schema. History is not ground
-truth.
+History stores run metadata, filenames, hashes, counts, and user checks; it never stores
+image bytes. By default, history is stored in the ignored local `data/history.db`. When
+`DATABASE_URL` is configured, the same history interface uses PostgreSQL instead. See
+`docs/database_schema.md` for the schema.
+
+The **Benchmark** tab is hidden by default. To expose it for a local author session, set
+`TRAFFICLENS_AUTHOR=1` before starting Streamlit:
+
+```powershell
+$env:TRAFFICLENS_AUTHOR = "1"
+streamlit run app/main.py
+```
+
+The tab reads the existing benchmark result files at runtime. Start the app without that
+environment variable to use the standard user-facing tabs.
 
 ### Density view and run summary
 
@@ -132,10 +149,11 @@ bytes.
 
 ### User-facing copy rule
 
-Keep project status out of task screens. `app/ui/copy.py` is the central review point for
-screen text. Evaluation details remain only on the Evaluation tab; limitations and credits
-belong in the About dialog or in project documentation. New UI copy should describe an
-action, result, helper, or error rather than implementation status.
+Keep benchmark and project-status details out of the user-facing tabs. `app/ui/copy.py` is
+the central review point for screen text. Benchmark details belong in the author-only
+Benchmark tab; limitations and credits belong in the About dialog or project documentation.
+New UI copy should describe an action, result, helper, or error rather than implementation
+status.
 
 ## Optional local plate reading
 
@@ -330,9 +348,10 @@ On the dashboard, the Reliability tab shows enabled-model counts, their count ra
 within-family agreement for the uploaded image, with a tab control to switch the models
 between full-frame and sliced inference. Cross-family agreement is shown as
 "not available (single family)" and exported as null, not zero. Every figure is labelled as
-measured from the models, with no verdict about trust. The Evaluation tab shows the scored table, error by condition as a chart,
-and the labelling pass agreement when `results/evaluation_table.csv` exists, and keeps its
-placeholder otherwise.
+measured between the models. The Check a count tab hides model outputs until Compare,
+then shows differences against the user's entered values. Its Your checks section uses only
+saved checks for the displayed averages. Benchmark results remain available in the
+author-only Benchmark tab when `TRAFFICLENS_AUTHOR=1`.
 
 ```powershell
 python scripts/run_detectors.py                     # per-image counts and timings for enabled models
@@ -410,11 +429,11 @@ statistic and only cached detections can be scored.
   History stores video filename, content hash, settings and counts, and the optional note only;
   video bytes are not stored. Uploaded files are processed on this computer and are not kept
   after processing. Video results are a demonstration and are never part of the evaluation.
-* **Week 4 (implementation delivered):** stratified test-set build and audit artefacts
-  (75 images under the pre-registered cap rule), benchmark runner, ground-truth evaluation
-  module, Evaluation tab, blind labelling app, settings provenance, development read guard,
-  learned error-prediction workflow, needs-review flagging, and SQLite run history are
-  implemented. The review workflow and PostgreSQL history backend are also implemented.
+* **Week 4 (implementation delivered):** stratified test-set build and audit artefacts,
+  benchmark runner, ground-truth evaluation module, author-only Benchmark tab, blind
+  labelling app, settings provenance, development read guard, learned error-prediction
+  workflow, needs-review flagging, and SQLite run history are implemented. The user count
+  check workflow and PostgreSQL history backend are also implemented.
   The remaining work is validation, not feature scaffolding: complete the required audited
   first-pass labels, run the predictor on the real evaluation set, assess its results, and
   verify the deployed database and application end to end.

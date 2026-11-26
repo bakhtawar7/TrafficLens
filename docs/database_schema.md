@@ -5,12 +5,7 @@ development uses SQLite at `data/history.db`; when `DATABASE_URL` is configured,
 application uses the PostgreSQL backend instead (for example, Neon in a deployed
 environment). SQLite foreign keys are enabled for every local connection. Original
 filenames are retained so a user can recognize a run; this is stated in the History
-tab. Results are a pilot on Dhaka imagery. The current human pass-consistency summary
-is a mean absolute total-count difference of 1.62 vehicles over 13 paired images in 7
-scenes (95% scene-bootstrap interval 0.67 to 2.46 vehicles). The optional fine-tuned
-detector has a separate pilot evaluation; 49 of 75 test images overlap training data and
-are excluded from its evaluation. The database is gitignored, including its write-ahead
-log files.
+tab. The database is gitignored, including its write-ahead log files.
 
 The SQLite schema is managed by `core.history.migrate`; the PostgreSQL schema is initialized by `core.postgres_history.migrate`. The migration version is stored in
 `schema_version`; migrations are applied in ascending order. If the file is corrupt,
@@ -61,6 +56,30 @@ erDiagram
         text corrected_counts
         text note
     }
+    video_runs {
+        text id PK
+        text run_key
+        text timestamp_utc
+        text input_filename
+        text content_sha256
+        text settings_sha256
+        text counts_by_class
+        text model
+        int rickshaw_mode
+        real confidence
+        int inbound
+        int outbound
+    }
+    checks {
+        int id PK
+        text run_id
+        text timestamp_utc
+        text counts
+        text not_sure
+        text reviewer
+        text note
+        int source_correction_id
+    }
     schema_version {
         int version PK
         text applied_at
@@ -102,15 +121,15 @@ WHERE c.id = (
 );
 ```
 
-History is operational run metadata and is not ground truth. With SQLite it is machine-local; with PostgreSQL it is stored in the configured database. Corrections are appended, not updated;
-the interface displays the latest correction while retaining prior entries. They are
-user-reported review data and are not written to `LABELS.csv`, nor used to update model
-weights or inference settings. Review starts blind: outputs and the stored count range
-are withheld until the reviewer has entered counts and requests reveal. The review queue
-shows flagged runs first; where a run has no validated flag it explicitly uses model
-disagreement (stored count-range width) for ordering, then older runs first.
+History schema version 3 adds `checks` and model/count metadata for video runs. Existing
+`corrections` rows are copied to `checks` with their reviewer and note preserved; the
+original rows remain intact. New checks append the selected run id, timestamp, entered
+category counts, and per-category Not sure flags. Check records are not written to
+`LABELS.csv` and do not update model weights or inference settings. A check can reference
+either an image `runs` row or a `video_runs` row; media bytes are not retained.
 
 `video_runs` stores only the uploaded or sample filename, content and settings hashes,
-source/licence note, selected line and time range, partial status, and aggregate tracking
-counts. It does not store video bytes, frames, plate crops, or plate text. Plate history
-fields are restricted to whether plate reading was enabled and the counts read/not legible.
+source/licence note, selected line and time range, partial status, aggregate tracking
+counts, model identity, confidence, and per-category crossing counts. It does not store
+video bytes, frames, plate crops, or plate text. Plate history fields are restricted to
+whether plate reading was enabled and the counts read/not legible.

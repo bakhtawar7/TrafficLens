@@ -15,8 +15,9 @@ shown. The sidebar is collapsed initially and holds shared controls for the non-
 tabs. Styles are loaded once from `app/ui/theme.css` through `app/ui/theme.py`.
 
 The page header contains only the TrafficLens name and an About link. Project status is
-not repeated in tab headers or footers. Evaluation details remain on the Evaluation tab;
-known limitations, privacy, licences and credits live in the About dialog.
+not repeated in tab headers or footers. User counts are checked in the Check a count tab.
+Benchmark details are isolated from the user-facing tabs; known limitations, privacy,
+licences and credits live in the About dialog.
 Video uses one 16:9, 4:3 or 21:9 stage, preserving source aspect ratio with dark bars.
 The right panel shares the stage row; at narrow widths it moves below the stage.
 
@@ -26,7 +27,7 @@ The right panel shares the stage row; at narrow widths it moves below the stage.
 +------------------------------------------------------------------------------------+
 | TrafficLens                                                        [About]           |
 +---------------------+----------------------------------------------------------------+
-| SIDEBAR (collapsed) |  [ Image ] [ Video ] [ Reliability ] [ Evaluation ] [ History ] |
+| SIDEBAR (collapsed) | [ Image ] [ Video ] [ Reliability ] [ Check a count ] [ History ] |
 |                     +----------------------------------------------------------------+
 | Global settings     |                                                                 |
 |                     |                   SELECTED TAB CONTENT                          |
@@ -74,8 +75,7 @@ and confidence controls remain in the sidebar.
 ## Reliability tab (live)
 
 Compares the enabled default-pipeline models against each other on the uploaded image. The
-current pipeline contains YOLOv8n and YOLOv8s. Range, agreement, and review indicators
-carry a small Experimental label with the validation caveat in a tooltip.
+current pipeline contains YOLOv8n and YOLOv8s. Range and agreement values describe differences between the enabled models.
 
 ```text
 +-----------------------------------------------------------------------------+
@@ -85,15 +85,15 @@ carry a small Experimental label with the validation caveat in a tooltip.
 | +-------------------------------------------------------------------------+ |
 | | Model | Total | car | motorcycle | bus | truck                          | |
 | +-------------------------------------------------------------------------+ |
-| [Lowest model total] [Highest model total] [Count range] Experimental     |
+| [Lowest model total] [Highest model total] [Count range]                 |
 |                                                                             |
 | Model agreement (measured from the models)                                  |
 | +-------------------------------------------------------------------------+ |
 | | Pair | Relation | Count disagreement | Box agreement                     | |
 | +-------------------------------------------------------------------------+ |
 | [Within: count disagreement] [Within: box agreement]                        |
-| [Cross: Not available] Experimental                                   |
-| [Needs review: Not available] Experimental                             |
+| [Cross: Not available]                                                 |
+| [Needs review: Not available]                                          |
 +-----------------------------------------------------------------------------+
 ```
 
@@ -105,23 +105,42 @@ carry a small Experimental label with the validation caveat in a tooltip.
 * The Sliced inference toggle on this tab reruns every model in tiled mode; the tables and
   metrics keep the same shape.
 
-## Evaluation tab (live when the benchmark has been run)
+## Check a count tab
 
-If `results/evaluation_table.csv` does not exist, the tab keeps the honest "Planned for
-Week 4" placeholder. Once `core.evaluation` has produced it, the tab shows the scored table,
-the error by condition as a Plotly chart, and the labelling pass agreement.
+The default source is the latest result in this session. A selector also offers saved
+image/video runs from History and a new image upload. Saved media must be uploaded again
+because History does not retain image or video bytes. A video uses a representative frame;
+the entered categories are the vehicles that crossed the line.
 
 ```text
 +-----------------------------------------------------------------------------+
-| banner: measured against human ground truth, development subset excluded     |
-| Per item table (Item, Condition, Ground Truth, models, range, agreement...)  |
-| [Plotly grouped bars: mean absolute error by condition, one series per model]|
-| Labelling pass agreement                                                     |
-| [Items labelled twice] [Covered mean abs diff] [Identical fraction] [CI95]   |
+| Choose what to check · fixed-ratio image/frame (boxes hidden)               |
+| Car [       ] Not sure · Bus [       ] Not sure · ...                        |
+| Motorcycle [ ] · Rickshaw [ ] · Other [ ]                                    |
+| [Compare, disabled until a count is entered]                                 |
+| After Compare: Your count | each model | signed difference | total rows     |
+| One sentence per model · count-range statement · horizontal differences     |
+| [Show detections, initially off] · [Save this check]                         |
+| Your checks · date · file · total differences · Export CSV · Delete          |
+| From your saved checks · average absolute and signed differences             |
 +-----------------------------------------------------------------------------+
 ```
 
-* The warning that fewer than 30 labelled items exist is surfaced when the summary sets it.
+* No model output or comparison is shown before Compare.
+* Each category starts empty and has a Not sure flag. Not sure values do not enter
+  differences or totals; only entered, known fields contribute to comparison totals.
+* Saved checks append the run reference, timestamp, entered fields, and flags to History.
+  They do not update labels, model outputs, or settings.
+* The empty Your checks state is one line: "No checks yet. Process an image, then enter
+  your count."
+
+## Benchmark tab (author-only)
+
+The former benchmark Evaluation content remains available only when
+`TRAFFICLENS_AUTHOR=1` is set before launching the app. It reads the saved results at
+runtime and contains error by model, labeller consistency, hypotheses, error by condition,
+and per-image details. Its "Actual Error" source column is displayed as "Range midpoint
+error" with a formula tooltip; see `docs/metrics.md`.
 
 ## Video tab (live)
 
@@ -178,23 +197,20 @@ accepts responsibility via an in-tab notice.
 
 The local history tab discloses that uploaded filenames are stored and that image bytes
 are not. It provides filename and model filters, a run table, a model-results detail view,
-CSV export, per-run deletion, and clear-history confirmation. SQLite database errors are
-shown without disabling image counting. The right-hand Review queue card provides a blind queue,
-exact-image re-upload check, seven category count inputs, a reveal step, append-only
-correction save, per-model signed-error and range comparison, a descriptive flagged/
-unflagged aggregate, and correction CSV export. Corrections are user reported, never
-written to `LABELS.csv`, and never used to change a model or setting.
+CSV export, per-run deletion, clear-history confirmation, and a **Check count** button for
+each saved image or video run. The button opens Check a count with that run selected.
+Saved checks live in the Check a count tab. Older review records are migrated and remain
+available there.
 
 ```text
 +--------------------------------------------------------------------------+
 | +--------------------------- 60% ----------------+ +----- 40% ----------+|
-| | Run table, filters, details, export, clear     | | Review queue card  ||
-| |                                               | | image + count form ||
+| | Run table, filters, details, export, clear     | | Check count buttons||
 | +-----------------------------------------------+ +--------------------+|
 +--------------------------------------------------------------------------+
 ```
 
 On narrow screens the two-column layouts collapse to one column and the Video panel
 moves below the stage. Keyboard focus is outlined in amber; controls retain visible
-labels and minimum touch-target sizing. Project evaluation and limitation details remain
-in these documents and on the Evaluation/About surfaces, not in the task workflow panels.
+labels and minimum touch-target sizing. Benchmark details remain outside the user task
+workflow.

@@ -70,7 +70,7 @@ Three different ranges are reported; they are not interchangeable.
   thresholds. Computed in `sweep_detector`.
 * Report `full_range` = `(min, max)` of `total_count` across every model and every threshold
   together. Computed in `sweep_all`.
-* Benchmark / Evaluation `Count Range` = `min`-`max` of the enabled standard model totals at a
+* Author Benchmark `Count Range` = `min`-`max` of the enabled standard model totals at a
   single confidence, and the same spread on the Reliability tab (metrics "Lowest / Highest
   model total" and "Count range"). The default pipeline currently enables YOLOv8n and
   YOLOv8s. Computed in `core/evaluation.build_rows` and
@@ -78,8 +78,9 @@ Three different ranges are reported; they are not interchangeable.
 
 ### Range midpoint error
 
-The Evaluation details table labels this field **Range midpoint error**. The stored table
-column remains `Actual Error`; the evaluator's formula is:
+The author-only Benchmark details table labels this field **Range midpoint error**. The
+stored results column remains `Actual Error`; the evaluator's formula, also stated in the
+column tooltip, is:
 
 ```
 abs(covered_ground_truth - round(median(enabled_standard_model_counts)))
@@ -89,7 +90,31 @@ With two enabled models, their median is the midpoint of the count range. The mi
 rounded to the nearest integer using Python's `round` behavior, including ties-to-even for
 exact `.5` values. For example, ground truth 15 and model counts 9 and 14 give midpoint
 11.5, rounded to 12, and an error of 3. The interface formats the stored value to one
-decimal place for consistency; no evaluation result is recomputed or changed for display.
+decimal place for consistency; no benchmark result is recomputed or changed for display.
+
+### User-reported count checks
+
+For a checked category `c`, the signed difference is:
+
+```
+model_count[c] - user_count[c]
+```
+
+Negative values mean fewer model detections than the entered count; positive values mean
+more. A field marked **Not sure** is excluded even if a number is present. Empty and
+Not-sure fields do not contribute to any total.
+
+The covered total sums entered values for car, bus, truck, and motorcycle. The all-vehicle
+total sums every entered, known category, including rickshaw and other. Model totals use
+the same category set as the user's total. When all covered categories have known entries
+and at least two standard models are present, the range is the minimum through maximum
+covered total across those standard models; a rickshaw-only result is not used to form it.
+
+For each saved check and model, signed total difference is the model's total over known
+entered categories minus the user's total over those categories. The average signed
+difference is the arithmetic mean of those saved-check differences; the average absolute
+difference is the arithmetic mean of their absolute values. Unsaved entries are never
+included in either average.
 
 ## Agreement measures for H2 (`core/reliability.py`)
 
@@ -440,7 +465,7 @@ console. Feature constants live in `core/features.py`: `MID_CONFIDENCE_BAND`
 
 `scripts/run_predictor.py` joins `results/features.csv` to
 `results/evaluation_table.csv` using canonical item ids. The target is evaluator
-`Actual Error` (shown as **Range midpoint error** in the Evaluation tab): the absolute
+`Actual Error` (shown as **Range midpoint error** in the author-only Benchmark tab): the absolute
 difference between the audited covered total and the rounded median standard-model count.
 The development subset is excluded.
 The script reads audited labels only for its readiness gate (at least 30 labelled

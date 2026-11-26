@@ -1,10 +1,4 @@
-"""Central review point for all user-visible TrafficLens screen copy.
-
-Contributor rule: project status words stay out of user-facing screens. Do not add
-pilot, n=, scenes, bootstrap, paired, consistency, labelled, audited, second pass,
-test images, overlap, training data, excluded, hypothesis, validation counts, or
-sample data outside the Evaluation tab or the About dialog.
-"""
+"""Central review point for all user-visible TrafficLens screen copy."""
 from __future__ import annotations
 
 PAGE_TITLE = "TrafficLens"
@@ -184,11 +178,45 @@ EVALUATION_NOT_AVAILABLE = "Not available"
 EVALUATION_DEVELOPMENT_TITLE = "Development images — settings were tuned on these"
 EVALUATION_DEVELOPMENT_NOTE = "These results are separate from the evaluation images."
 
-RELIABILITY_EMPTY = "Upload an image to compare model counts."
-EXPERIMENTAL_LABEL = "Experimental"
-EXPERIMENTAL_TOOLTIP = (
-    "These signals are measured but not yet validated against audited counts."
+CHECK_TAB_TITLE = "Check a count"
+CHECK_SOURCE_LABEL = "Choose what to check"
+CHECK_LATEST_SOURCE = "Latest result in this session"
+CHECK_NEW_IMAGE_SOURCE = "New image"
+CHECK_NO_SOURCE = "No image or video result is available yet."
+CHECK_IMAGE_UPLOAD = "Upload the image used for this run"
+CHECK_VIDEO_UPLOAD = "Upload the video used for this run"
+CHECK_NEW_IMAGE_UPLOAD = "Upload an image to process"
+CHECK_SOURCE_MISMATCH = "This file does not match the selected run."
+CHECK_MEDIA_UNAVAILABLE = "History does not retain media. Upload the matching original file to view it."
+CHECK_OLD_VIDEO_COUNTS = "This saved video run has no per-type counts. Process the clip again in Video before checking it."
+CHECK_COUNT_HELP = "Leave empty if you did not count this category."
+CHECK_CATEGORIES = ("car", "bus", "truck", "motorcycle", "rickshaw", "other")
+CHECK_COVERED_TOTAL = "Covered vehicles"
+CHECK_ALL_TOTAL = "All vehicles"
+CHECK_COMPARE = "Compare"
+CHECK_SHOW_DETECTIONS = "Show detections"
+CHECK_NOT_SURE = "Not sure"
+CHECK_YOUR_COUNT = "Your count"
+CHECK_DIFFERENCE = "Difference"
+CHECK_VIDEO_COUNT_HELP = "For video, enter the number of vehicles that crossed the line for each type."
+CHECK_RANGE_INSIDE = "Your covered total is inside the model count range."
+CHECK_RANGE_OUTSIDE = "Your covered total is outside the model count range."
+CHECK_RANGE_INCOMPLETE = (
+    "Enter each covered category without Not sure to compare with the count range."
 )
+CHECK_RANGE_UNAVAILABLE = "A model count range is unavailable for this run."
+CHECK_SAVED = "Check saved."
+CHECK_SAVE = "Save this check"
+CHECK_YOUR_CHECKS = "Your checks"
+CHECK_NO_CHECKS = "No checks yet. Process an image, then enter your count."
+CHECK_EXPORT = "Export CSV"
+CHECK_DELETE = "Delete"
+CHECK_AVERAGES = "From your {count} checks"
+CHECK_STEADIER_AVERAGE = "Add more checks for a steadier average"
+CHECK_AVERAGE_ABSOLUTE = "Average absolute difference"
+CHECK_AVERAGE_SIGNED = "Average signed difference"
+
+RELIABILITY_EMPTY = "Upload an image to compare model counts."
 
 HISTORY_EMPTY = "No matching runs are stored yet."
 HISTORY_REVIEW_EMPTY = "Upload the matching image to enter a review."
@@ -199,9 +227,10 @@ ABOUT_APP = (
 )
 ABOUT_LIMITS = (
     "Occlusion and overlap can hide or merge vehicles. Night, glare, small and distant "
-    "vehicles may reduce accuracy. Local vehicle types may be missed or mislabelled. "
+    "vehicles may reduce the number of detections. Local vehicle types may be missed "
+    "or mislabelled. "
     "The fine-tuned rickshaw mode is a separate model. Plate reading needs a clear "
-    "frontal or rear view and may misread plates. Plate text can identify people."
+    "frontal or rear view and may not read plates as intended. Plate text can identify people."
 )
 ABOUT_PRIVACY = (
     "Plate reading runs locally and does not send footage to a lookup service. "
