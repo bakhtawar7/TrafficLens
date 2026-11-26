@@ -1,189 +1,84 @@
-# Usability test plan
+# First-time user usability test
 
-TrafficLens — pilot usability evaluation for a first-time user.
+This is a 20-minute session plan for observing a first-time TrafficLens user.
+Use authorized, synthetic, or personally owned media. Do not write that sessions
+have occurred; this document records the plan and the evidence sheet to prepare
+before sessions begin.
 
-Scope: image counting workflow, threshold control, reliability signals, rickshaw-aware mode,
-video live panel, and the human review loop. Use synthetic or otherwise authorized footage.
-Results are for local improvement only; no personal data is collected.
+## Session format
 
----
+- Duration: 20 minutes
+- Observer: one person
+- Setup: app running locally, one browser window, a sample image, a short
+  authorized video, and at least one saved run available
+- Ask participants to think aloud
+- Give prompts without demonstrating where to click
+- Re-read a task once if needed
+- Stop immediately if the participant asks or if they appear uncomfortable
 
-## Session overview
+### Timing
 
-| Item | Detail |
-|---|---|
-| Duration | 20 minutes |
-| Participants | Individual sessions; aim for 5 participants to surface recurring patterns |
-| Format | Think-aloud with one observer |
-| Equipment | Laptop with the app running at `http://localhost:8501`; 3 sample images from `data/samples/` on the desktop |
-| Consent | Verbal; see consent note at the end of this document |
-| Recording | Paper observation sheet only; no audio or screen recording without explicit written consent |
+| Section | Minutes |
+|---|---:|
+| Welcome and consent | 2 |
+| Tasks 1–7 | 14 |
+| SUS | 3 |
+| Closing | 1 |
 
----
+## Tasks
 
-## Task set
+Give each prompt as written. Record a task as complete only when the participant
+finishes the requested result.
 
-Each task is given to the participant as a printed card. The observer reads it aloud
-if the participant asks. The observer never answers "how to" questions; they may
-re-read the task.
+1. **Upload an image and read the count**
+   - Prompt: "Upload an image. Find the total vehicle count and tell me what it is."
+   - Observe whether the upload control and total count are easy to find.
+2. **Change confidence and explain what changed**
+   - Prompt: "Change the confidence setting and explain what changed in the result."
+   - Observe whether the control is discoverable and whether the effect is understood.
+3. **Upload a video, place the line, and start it**
+   - Prompt: "Upload a video, place the counting line, and start processing."
+   - Observe whether line placement, presets, and Start are clear.
+4. **Read one live vehicle type**
+   - Prompt: "From the live Traffic panel, read the count for one vehicle type."
+   - Observe whether the panel is easy to scan and the selected type is clear.
+5. **Read the latest plate, then mask plates**
+   - Prompt: "Read the latest vehicle's plate or status, then turn on Mask plates."
+   - Observe whether the latest vehicle card and masking control are discoverable.
+   - Do not ask the participant to read or repeat an identifiable real plate.
+6. **Open About and find the limits**
+   - Prompt: "Open About and find the limits of the app."
+   - Observe whether About is discoverable and the limits are understandable.
+7. **Open a saved run and enter a corrected count**
+   - Prompt: "Open a saved run and enter a corrected count."
+   - Observe whether History navigation and the review or correction form are clear.
 
-### Task 1 — Upload an image and read the count
+## Observation sheet
 
-> Open the TrafficLens app. Upload the image called `easy_day.jpg` from the desktop.
-> Tell me the total number of vehicles the app found.
+Use one copy per participant. "Completed" means yes or no.
 
-Success criterion: participant reads the correct total from the metric tile in the Image tab.  
-Failure: participant reads from the wrong field or cannot find the total.  
-Time limit: 3 minutes.
+| Task | Completed yes/no | Time | Errors | Quotes |
+|---|---|---|---|---|
+| 1. Upload an image and read the count | | | | |
+| 2. Change confidence and explain what changed | | | | |
+| 3. Upload a video, place the line, and start it | | | | |
+| 4. Read one live vehicle type | | | | |
+| 5. Read the latest plate, then mask plates | | | | |
+| 6. Open About and find the limits | | | | |
+| 7. Open a saved run and enter a corrected count | | | | |
 
-### Task 2 — Change the threshold and explain the change
+For the `Errors` column, record actions that required a correction or help.
+For the `Quotes` column, write short, non-identifying participant words.
 
-> Move the confidence threshold slider to 0.50. What changed in the count?
-> In your own words, what does the threshold control do?
+## System Usability Scale
 
-Success criterion: participant moves the slider and can describe the threshold as a
-filter on detection confidence (more words allowed; the key idea is that higher threshold
-removes lower-confidence detections).  
-Failure: participant cannot locate the slider, or cannot explain the effect.  
-Time limit: 3 minutes.
-
-### Task 3 — Find the count range and explain it
-
-> Click on the Reliability tab. Tell me the count range that is shown. What do you think
-> it means?
-
-Success criterion: participant reads the min–max range and can say it represents the spread
-between YOLOv8n and YOLOv8s in the enabled pipeline, not a comparison across architectures.  
-Failure: participant cannot find the range, or describes it as an error bar on accuracy.  
-Time limit: 3 minutes.
-
-### Task 4 — Find the reliability status and explain it
-
-> Still on the Reliability tab, find the reliability flag or status. What does it say?
-> What do you think it means in practice?
-
-Success criterion: participant finds the flag status and can say it describes whether the
-run was flagged for review (not a trust verdict), with inputs limited to within-family
-agreement and image/detection features.  
-Failure: participant cannot find the status, or describes it as a quality score.  
-Time limit: 2 minutes.
-
-### Task 5 — Turn on rickshaw-aware mode and describe what changed
-
-> Go back to the Image tab. Find the rickshaw-aware mode toggle and turn it on.
-> What changed?
-
-Success criterion: participant locates the toggle and can describe the separate rickshaw
-detection output (separate model, separate colour, does not change the main count).  
-Failure: participant cannot find the toggle, or believes it improved the main count.  
-Time limit: 2 minutes.
-
-### Task 6 — Review a flagged run and enter a corrected count
-
-> Click on the History tab. Find the Review queue on the right, and select the first run in the
-> review queue. Enter your own count for the vehicles in that image, then click Reveal to
-> compare it to the model count.
-
-Success criterion: participant navigates to the review queue, enters any non-negative count
-for each category, and clicks Reveal without guidance.  
-Failure: participant cannot find the review queue, or cannot submit a correction.  
-Time limit: 4 minutes.
-
-### Task 7 — Upload a video, place the line, and read the totals
-
-> Click on the Video tab. Upload the video called `demo_clip.mp4` from the desktop.
-> Read the local-processing and permission notice, optionally enter a source/licence note,
-> place the counting line horizontally across the middle of the frame using the preset,
-> click "Start", and read the inbound and outbound totals.
-
-Success criterion: participant uploads the video, selects the horizontal mid-frame preset,
-clicks Start, and reads the inbound and outbound counts from the live panel.  
-Failure: participant cannot locate the uploader, cannot find the preset, or cannot read the
-totals after processing.  
-Time limit: 4 minutes.
-
----
-
-## Observer sheet
-
-Print one copy per participant. Record observations by task.
-
-```
-Participant ID (anonymous): ____________  Date: ____________  Observer: ____________
-
-Task 1 — Upload and read count
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-Task 2 — Threshold change
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-Task 3 — Count range
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-Task 4 — Reliability flag
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-Task 5 — Rickshaw-aware mode
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-Task 6 — Review and correction
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-Task 7 — Video live panel and plate masking
-  Completed without help [ ]   Completed with observer re-read [ ]   Did not complete [ ]
-  Time (seconds): ______
-  Errors observed: _______________________________________________
-  Comments: _____________________________________________________
-
-  Start a run with an authorized video and place the counting line [ ]
-  Read the count for one vehicle type [ ]
-  Read the latest vehicle's plate or status [ ]
-  Turn on Mask plates and confirm the panel is masked [ ]
-
-Overall observations and quotes:
-________________________________________________________________
-________________________________________________________________
-
-Post-session SUS score (see SUS section below): ______
-```
-
----
-
-## System Usability Scale (SUS)
-
-After completing the tasks, ask the participant to complete the standard 10-item SUS
-questionnaire. Use a 1 (strongly disagree) to 5 (strongly agree) Likert scale for
-each item.
-
-> Source: Brooke, J. (1996). SUS: A "quick and dirty" usability scale. In P. W. Jordan,
-> B. Thomas, B. A. Weerdmeester, & A. L. McClelland (Eds.), *Usability evaluation in
-> industry* (pp. 189–194). Taylor & Francis.
-
-Items (read as written; do not paraphrase):
+After the tasks, ask the participant to answer all ten items with:
+1 = strongly disagree, 2 = disagree, 3 = neither, 4 = agree, 5 = strongly agree.
 
 1. I think that I would like to use this system frequently.
 2. I found the system unnecessarily complex.
 3. I thought the system was easy to use.
-4. I think that I would need the support of a technical person to be able to use this
-   system.
+4. I think that I would need the support of a technical person to be able to use this system.
 5. I found the various functions in this system were well integrated.
 6. I thought there was too much inconsistency in this system.
 7. I would imagine that most people would learn to use this system very quickly.
@@ -191,42 +86,17 @@ Items (read as written; do not paraphrase):
 9. I felt very confident using the system.
 10. I needed to learn a lot of things before I could get going with this system.
 
-Scoring: for odd-numbered items subtract 1 from the response; for even-numbered items
-subtract the response from 5. Sum all 10 scores and multiply by 2.5 to get a score out
-of 100. A score above 68 is considered above average usability.
+For items 1, 3, 5, 7, and 9, subtract 1 from the response. For items 2, 4, 6,
+8, and 10, subtract the response from 5. Sum the adjusted items and multiply by
+2.5 for a score from 0 to 100.
 
----
+Citation: Brooke, J. (1996). SUS: A "quick and dirty" usability scale. In
+P. W. Jordan, B. Thomas, B. A. Weerdmeester, & I. L. McClelland (Eds.)
+*Usability Evaluation in Industry* (pp. 189–194). Taylor & Francis.
 
 ## Consent note
 
-Participation is voluntary, anonymous, and may stop at any time. No audio or screen
-recording is made without explicit prior written consent. No personal data (name, contact
-details, demographic information) is collected or stored. The session takes about 20 minutes.
-Observations recorded on the paper sheet are used only to improve the TrafficLens
-interface and are stored locally with no identifying information. You may withdraw at
-any point without consequence.
-
----
-
-## Debrief note for the facilitator
-
-After the session, tell the participant: "Thank you. The app counts vehicles in traffic
-images using object detection models. The count range and agreement scores show how much
-the models agree with each other, not how close the count is to ground truth. The human
-review loop lets you add your own counts for comparison." Answer questions openly.
-
----
-
-## What to run after sessions are complete
-
-If `results/usability/results_filled.csv` exists (at least one completed session), run:
-
-```text
-python scripts/analyse_usability.py results/usability/results_filled.csv
-```
-
-That script does not yet exist. Until it does, tabulate the SUS scores and task completion
-rates from the filled CSV by hand and record them in `docs/usability_findings.md`.
-Report the sample size (n), mean SUS score with its range, task completion rate per task,
-and any qualitative theme that appeared in at least two participant comments. Do not
-interpolate or generalise from fewer than 3 completed sessions.
+Participation is anonymous and voluntary. No names, contact details, audio,
+screen recordings, or other personal data are stored. The session may stop at
+any time and for any reason. Observation notes are limited to task completion,
+time, errors, and short non-identifying quotes.

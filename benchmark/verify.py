@@ -1,17 +1,7 @@
-"""Verify the benchmark package integrity without requiring the original dataset.
+"""Verify the image-free benchmark release package.
 
-Checks:
-- No image files are present in the benchmark directory (only metadata).
-- benchmark/checksums.json matches the images currently in data/testset/images/.
-- benchmark/image_ids.csv covers every item in data/testset/SOURCES.csv.
-- benchmark/audited_counts.csv is internally consistent.
-- The class mapping JSON is present and parseable.
-
-Usage::
-
-    python benchmark/verify.py
-
-Exits 0 on success; exits 1 and prints all failures on any mismatch.
+The checksum manifest covers every release file except itself. The verifier checks the
+manifest, metadata consistency, and that no image files are present.
 """
 from __future__ import annotations
 
@@ -19,146 +9,156 @@ import csv
 import hashlib
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parent.parent
 BENCHMARK_DIR = Path(__file__).resolve().parent
-IMAGE_DIR = ROOT / "data" / "testset" / "images"
-SOURCES_CSV = ROOT / "data" / "testset" / "SOURCES.csv"
-CLASS_MAPPING_JSON = ROOT / "configs" / "class_mapping.json"
+MANIFEST_NAME = "checksums.json"
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff", ".tif"}
+COUNT_COLUMNS = tuple(
+    f"{pass_name}_{category}"
+    for pass_name in ("pass1", "pass2")
+    for category in ("car", "bus", "truck", "motorcycle", "rickshaw", "loader_rickshaw", "other")
+)
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_csv(path: Path) -> tuple[list[dict[str, str]], list[str]]:
+    if not path.is_file():
+        return [], [f"{path.name} not found"]
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream)), []
 
 
 def check_no_image_files() -> list[str]:
-    """No image bytes may be committed to the benchmark directory."""
-    image_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff", ".tif"}
     errors = []
     for path in BENCHMARK_DIR.rglob("*"):
-        if path.is_file() and path.suffix.lower() in image_exts:
-            errors.append(f"Image file found in benchmark/: {path.relative_to(ROOT)}")
+        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+            errors.append(f"Image file found: {path.relative_to(BENCHMARK_DIR).as_posix()}")
     return errors
 
 
-def check_checksums() -> list[str]:
-    """Stored SHA-256s match the images currently in data/testset/images/."""
-    checksums_path = BENCHMARK_DIR / "checksums.json"
-    if not checksums_path.is_file():
-        return ["benchmark/checksums.json not found"]
-    stored: dict[str, str] = json.loads(checksums_path.read_text(encoding="utf-8"))
-    errors = []
-    present_images = {
-        f.name: f
-        for f in IMAGE_DIR.iterdir()
-        if f.is_file() and f.name != ".gitkeep"
-    }
-    for filename, expected_hash in stored.items():
-        if filename not in present_images:
-            errors.append(f"checksums.json references {filename} but it is not in data/testset/images/")
-        else:
-            actual = _sha256(present_images[filename])
-            if actual != expected_hash:
-                errors.append(
-                    f"SHA-256 mismatch for {filename}: "
-                    f"stored={expected_hash[:16]}… actual={actual[:16]}…"
-                )
-    for filename in present_images:
-        if filename not in stored:
-            errors.append(f"{filename} is in data/testset/images/ but not in checksums.json")
-    return errors
-
-
-def check_image_ids() -> list[str]:
-    """benchmark/image_ids.csv must cover all items in SOURCES.csv."""
-    ids_path = BENCHMARK_DIR / "image_ids.csv"
-    if not ids_path.is_file():
-        return ["benchmark/image_ids.csv not found"]
-    if not SOURCES_CSV.is_file():
-        return ["data/testset/SOURCES.csv not found — cannot verify image_ids coverage"]
-    benchmark_ids = {
-        row["item_id"]
-        for row in csv.DictReader(ids_path.open(encoding="utf-8", newline=""))
-    }
-    source_ids = {
-        row["item_id"]
-        for row in csv.DictReader(SOURCES_CSV.open(encoding="utf-8-sig", newline=""))
-    }
-    errors = []
-    for item_id in source_ids - benchmark_ids:
-        errors.append(f"{item_id} is in SOURCES.csv but not in benchmark/image_ids.csv")
-    for item_id in benchmark_ids - source_ids:
-        errors.append(f"{item_id} is in benchmark/image_ids.csv but not in SOURCES.csv")
-    return errors
-
-
-def check_audited_counts() -> list[str]:
-    """benchmark/audited_counts.csv must have valid non-negative counts."""
-    counts_path = BENCHMARK_DIR / "audited_counts.csv"
-    if not counts_path.is_file():
-        return ["benchmark/audited_counts.csv not found"]
-    errors = []
-    count_cols = ("car", "bus", "truck", "motorcycle", "rickshaw", "loader_rickshaw", "other")
-    for row_num, row in enumerate(
-        csv.DictReader(counts_path.open(encoding="utf-8", newline="")), start=2
-    ):
-        for col in count_cols:
-            if col not in row:
-                errors.append(f"Row {row_num}: missing column {col}")
-                continue
-            if row[col] == "":
-                continue  # blank = not yet labelled
-            try:
-                value = int(row[col])
-                if value < 0:
-                    errors.append(f"Row {row_num} ({row.get('item_id')}): {col}={value} is negative")
-            except ValueError:
-                errors.append(f"Row {row_num} ({row.get('item_id')}): {col}={row[col]!r} is not an integer")
-        if row.get("labeller_pass") not in {"1", "2", ""}:
-            errors.append(
-                f"Row {row_num} ({row.get('item_id')}): labeller_pass={row.get('labeller_pass')!r} "
-                "must be 1 or 2"
-            )
-    return errors
-
-
-def check_class_mapping() -> list[str]:
-    """The class mapping JSON must be present and parseable."""
-    if not CLASS_MAPPING_JSON.is_file():
-        return ["configs/class_mapping.json not found"]
+def check_release_checksums() -> list[str]:
+    manifest_path = BENCHMARK_DIR / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return [f"{MANIFEST_NAME} not found"]
     try:
-        mapping = json.loads(CLASS_MAPPING_JSON.read_text(encoding="utf-8"))
-        if "classes" not in mapping:
-            return ["configs/class_mapping.json missing 'classes' key"]
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
-        return [f"configs/class_mapping.json is not valid JSON: {error}"]
-    return []
+        return [f"{MANIFEST_NAME} is not valid JSON: {error}"]
+    if not isinstance(manifest, dict) or not all(
+        isinstance(name, str) and isinstance(digest, str)
+        for name, digest in manifest.items()
+    ):
+        return [f"{MANIFEST_NAME} must map relative file names to SHA-256 strings"]
+
+    errors: list[str] = []
+    listed: set[str] = set()
+    for name, expected in manifest.items():
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or "\\" in name:
+            errors.append(f"Unsafe manifest path: {name!r}")
+            continue
+        path = BENCHMARK_DIR.joinpath(*relative.parts)
+        listed.add(name)
+        if not path.is_file():
+            errors.append(f"Manifest file is missing: {name}")
+        elif len(expected) != 64 or _sha256(path) != expected:
+            errors.append(f"SHA-256 mismatch: {name}")
+
+    actual = {
+        path.relative_to(BENCHMARK_DIR).as_posix()
+        for path in BENCHMARK_DIR.rglob("*")
+        if path.is_file() and path.name != MANIFEST_NAME and "__pycache__" not in path.parts
+    }
+    for name in sorted(actual - listed):
+        errors.append(f"Release file is not checksummed: {name}")
+    for name in sorted(listed - actual):
+        errors.append(f"Manifest contains an unexpected file: {name}")
+    return errors
+
+
+def check_metadata() -> list[str]:
+    ids, errors = _read_csv(BENCHMARK_DIR / "image_ids.csv")
+    counts, count_errors = _read_csv(BENCHMARK_DIR / "audited_counts.csv")
+    errors.extend(count_errors)
+    if not ids:
+        return errors
+
+    required_id_columns = {
+        "item_id",
+        "original_dataset_filename",
+        "original_dataset_split",
+        "condition_tags",
+        "scene_id",
+        "overlaps_finetune_training",
+    }
+    missing = required_id_columns - set(ids[0])
+    if missing:
+        errors.append(f"image_ids.csv is missing columns: {', '.join(sorted(missing))}")
+    id_values = [row.get("item_id", "") for row in ids]
+    if "" in id_values or len(id_values) != len(set(id_values)):
+        errors.append("image_ids.csv contains blank or duplicate item IDs")
+    if any(not row.get("original_dataset_filename") or not row.get("original_dataset_split") for row in ids):
+        errors.append("image_ids.csv contains a blank original filename or split")
+    if any(row.get("overlaps_finetune_training") not in {"true", "false", "unknown"} for row in ids):
+        errors.append("image_ids.csv contains an invalid fine-tuning overlap value")
+
+    count_ids = [row.get("item_id", "") for row in counts]
+    if len(count_ids) != len(set(count_ids)) or set(count_ids) != set(id_values):
+        errors.append("audited_counts.csv IDs do not match image_ids.csv")
+    for column in COUNT_COLUMNS:
+        if counts and column not in counts[0]:
+            errors.append(f"audited_counts.csv is missing column: {column}")
+            continue
+        for row in counts:
+            value = row.get(column, "")
+            if not value:
+                continue
+            try:
+                if int(value) < 0:
+                    raise ValueError
+            except ValueError:
+                errors.append(f"{row.get('item_id')}: {column} must be a non-negative integer or blank")
+
+    mapping_path = BENCHMARK_DIR / "class_mapping.json"
+    if not mapping_path.is_file():
+        errors.append("class_mapping.json not found")
+    else:
+        try:
+            mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+            if not isinstance(mapping.get("source_label_to_category"), dict):
+                errors.append("class_mapping.json is missing source_label_to_category")
+            if "dataset_path" in mapping:
+                errors.append("class_mapping.json contains a machine-local dataset path")
+        except (json.JSONDecodeError, AttributeError) as error:
+            errors.append(f"class_mapping.json is invalid: {error}")
+    return errors
 
 
 def main() -> None:
-    all_errors: list[str] = []
-    checks = [
-        ("No image files in benchmark/", check_no_image_files),
-        ("SHA-256 checksums", check_checksums),
-        ("image_ids.csv coverage", check_image_ids),
-        ("audited_counts.csv validity", check_audited_counts),
-        ("class_mapping.json present", check_class_mapping),
-    ]
-    for name, check_fn in checks:
-        errors = check_fn()
-        status = "PASS" if not errors else f"FAIL ({len(errors)} error(s))"
-        print(f"  {status}  {name}")
-        all_errors.extend(errors)
-
-    if all_errors:
-        print(f"\n{len(all_errors)} error(s) found:")
-        for error in all_errors:
+    checks = (
+        ("No image files", check_no_image_files),
+        ("Release SHA-256 manifest", check_release_checksums),
+        ("Metadata and class mapping", check_metadata),
+    )
+    errors: list[str] = []
+    for label, check in checks:
+        found = check()
+        print(f"  {'PASS' if not found else f'FAIL ({len(found)} error(s))'}  {label}")
+        errors.extend(found)
+    if errors:
+        print(f"\n{len(errors)} error(s) found:")
+        for error in errors:
             print(f"  - {error}")
         sys.exit(1)
-    else:
-        print("\nAll checks passed.")
-        sys.exit(0)
+    print("\nAll checks passed.")
 
 
 if __name__ == "__main__":

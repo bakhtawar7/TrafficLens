@@ -133,6 +133,40 @@ def test_text_renamed_as_jpg_is_rejected_as_corrupt() -> None:
         validation.decode_image(data)
 
 
+def test_one_pixel_image_is_rejected_with_actionable_message() -> None:
+    data = _encoded_image(".png", shape=(1, 1, 3))
+    validation.validate_image_input("tiny.png", data)
+    with pytest.raises(validation.InvalidImageDimensionsError, match="at least 2 pixels"):
+        validation.decode_image(data)
+
+
+def test_animated_webp_is_rejected_with_actionable_message() -> None:
+    first = Image.new("RGB", (8, 8), (10, 20, 30))
+    second = Image.new("RGB", (8, 8), (30, 20, 10))
+    buffer = BytesIO()
+    first.save(
+        buffer,
+        format="WEBP",
+        save_all=True,
+        append_images=[second],
+        duration=100,
+        loop=0,
+    )
+    validation.validate_image_input("animation.webp", buffer.getvalue())
+    with pytest.raises(validation.UnsupportedAnimatedImageError, match="still images"):
+        validation.decode_image(buffer.getvalue())
+
+
+def test_oversized_dimensions_are_rejected_with_actionable_message(monkeypatch) -> None:
+    monkeypatch.setattr(
+        cv2,
+        "imdecode",
+        lambda *_args, **_kwargs: np.zeros((20_001, 100, 3), dtype=np.uint8),
+    )
+    with pytest.raises(validation.InvalidImageDimensionsError, match="resize"):
+        validation.decode_image(b"synthetic oversized dimensions")
+
+
 def test_unsupported_image_format_is_rejected_even_with_image_bytes() -> None:
     with pytest.raises(UnsupportedFileTypeError):
         validation.validate_image_input("image.bmp", _encoded_image(".png"))
@@ -145,9 +179,9 @@ def test_file_over_configured_size_limit_is_rejected() -> None:
 
 
 def test_very_small_image_is_decoded_and_counted(stub_factory) -> None:
-    image = validation.decode_image(_encoded_image(".png", (1, 1, 3)))
+    image = validation.decode_image(_encoded_image(".png", (2, 2, 3)))
     result = counting.count_vehicles(image, stub_factory([]))
-    assert (result.image_width, result.image_height) == (1, 1)
+    assert (result.image_width, result.image_height) == (2, 2)
     assert result.total_count == 0
 
 

@@ -76,6 +76,21 @@ Three different ranges are reported; they are not interchangeable.
   YOLOv8s. Computed in `core/evaluation.build_rows` and
   `app/ui/reliability_tab._render_counts`.
 
+### Range midpoint error
+
+The Evaluation details table labels this field **Range midpoint error**. The stored table
+column remains `Actual Error`; the evaluator's formula is:
+
+```
+abs(covered_ground_truth - round(median(enabled_standard_model_counts)))
+```
+
+With two enabled models, their median is the midpoint of the count range. The midpoint is
+rounded to the nearest integer using Python's `round` behavior, including ties-to-even for
+exact `.5` values. For example, ground truth 15 and model counts 9 and 14 give midpoint
+11.5, rounded to 12, and an error of 3. The interface formats the stored value to one
+decimal place for consistency; no evaluation result is recomputed or changed for display.
+
 ## Agreement measures for H2 (`core/reliability.py`)
 
 Both compare two models on one image, after dropping classes outside the selected set.
@@ -425,8 +440,9 @@ console. Feature constants live in `core/features.py`: `MID_CONFIDENCE_BAND`
 
 `scripts/run_predictor.py` joins `results/features.csv` to
 `results/evaluation_table.csv` using canonical item ids. The target is evaluator
-`Actual Error`: the absolute difference between the audited covered total and
-the evaluator's median standard-model count. The development subset is excluded.
+`Actual Error` (shown as **Range midpoint error** in the Evaluation tab): the absolute
+difference between the audited covered total and the rounded median standard-model count.
+The development subset is excluded.
 The script reads audited labels only for its readiness gate (at least 30 labelled
 evaluation images and every development image labelled); labels are not predictors.
 

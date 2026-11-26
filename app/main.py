@@ -1,7 +1,6 @@
 """TrafficLens Streamlit entry point.
 
-Builds the sidebar controls, the five tab shell, and the persistent limitations note,
-then delegates each tab to its renderer. The detector is cached with
+Builds the global settings and five-tab shell, then delegates each tab to its renderer. The detector is cached with
 ``st.cache_resource`` so moving the confidence slider never reloads the model.
 
 Run from the project root with: ``streamlit run app/main.py``.
@@ -32,6 +31,8 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+from app.ui import copy as ui_copy
+
 
 def _inject_ui_styles() -> None:
     """Apply the shared visual system across every dashboard tab."""
@@ -61,21 +62,6 @@ def get_reliability_detectors() -> list:
 
 def _render_sidebar():
     """Draw the sidebar controls and return the current selections."""
-    st.sidebar.markdown(
-        '<div class="tl-brand-row"><div class="tl-brand-mark">TL</div>'
-        '<div><div class="tl-brand-text">TrafficLens</div>'
-        '<strong>Analysis console</strong></div></div>',
-        unsafe_allow_html=True,
-    )
-    st.sidebar.header("Input")
-    accepted = ", ".join(extension.lstrip(".").upper() for extension in config.ALLOWED_EXTENSIONS)
-    limit_mb = config.MAX_UPLOAD_BYTES // (1024 * 1024)
-    uploaded_file = st.sidebar.file_uploader(
-        "Upload an image",
-        type=list(config.ALLOWED_EXTENSIONS),
-        max_upload_size=limit_mb,
-        help=f"{accepted} up to {limit_mb} MB.",
-    )
     selected_classes = st.sidebar.multiselect(
         "Classes to count",
         options=list(config.TARGET_CLASS_NAMES),
@@ -89,46 +75,7 @@ def _render_sidebar():
         step=0.05,
         help="Detections below this score are discarded. Range 0.05 to 0.95.",
     )
-    st.sidebar.markdown("**Base model:** YOLOv8n (pretrained)")
-    sliced = st.sidebar.toggle(
-        "Sliced inference (Reliability tab)",
-        value=False,
-        help=(
-            "On the Reliability tab, run each model on overlapping tiles and merge "
-            "the duplicates instead of one full-frame pass."
-        ),
-    )
-    read_number_plates = st.sidebar.toggle(
-        "Read number plates (Image tab)",
-        value=False,
-        key="read_number_plates",
-        help="Image-tab plate reading runs only on the image you select.",
-    )
-    st.session_state["read_number_plates_enabled"] = read_number_plates
-    if read_number_plates:
-        from core.plates import tesseract_status
-
-        st.sidebar.info(
-            "Plate reading is for footage you have the right to use. Plates can "
-            "identify people. Results stay on this computer."
-        )
-        st.sidebar.selectbox(
-            "Plate display mode",
-            ("Masked", "Full"),
-            index=0,
-            key="plate_display_mode",
-            help="Full text is shown locally only.",
-        )
-        st.sidebar.checkbox(
-            "Include plate text in exports",
-            value=False,
-            key="include_plate_text_in_exports",
-        )
-        st.sidebar.caption(tesseract_status())
-    else:
-        st.session_state["plate_display_mode"] = "Masked"
-        st.session_state["include_plate_text_in_exports"] = False
-    return uploaded_file, selected_classes, confidence_threshold, sliced
+    return selected_classes, confidence_threshold
 
 
 def _render_limitations() -> None:
@@ -250,20 +197,62 @@ def _render_pilot_context() -> None:
     )
 
 
+@st.dialog(ui_copy.ABOUT_TITLE)
+def _show_about_dialog() -> None:
+    st.write(ui_copy.ABOUT_APP)
+    st.markdown(f"**{ui_copy.ABOUT_KNOWN_LIMITS_TITLE}**")
+    st.write(ui_copy.ABOUT_LIMITS)
+    st.write(ui_copy.ABOUT_PRIVACY)
+    st.markdown(f"**{ui_copy.ABOUT_CREDITS_TITLE}**")
+    st.write(ui_copy.ABOUT_CREDITS)
+
+
 def main() -> None:
     """Assemble the full dashboard."""
     _inject_ui_styles()
-    st.title("TrafficLens")
-    st.caption("Image counts and experimental video crossings, with honest limits.")
-    _render_pilot_context()
+    with st.container(key="page_header"):
+        title_col, about_col = st.columns([0.72, 0.28], vertical_alignment="center")
+        with title_col:
+            st.title(ui_copy.PAGE_TITLE)
+        with about_col:
+            if st.button(ui_copy.ABOUT_LINK, key="open_about"):
+                _show_about_dialog()
 
-    uploaded_file, selected_classes, confidence_threshold, sliced = _render_sidebar()
-    _render_limitations()
+    selected_classes, confidence_threshold = _render_sidebar()
 
     tab_image, tab_video, tab_reliability, tab_evaluation, tab_history = st.tabs(
         ["Image", "Video", "Reliability", "Evaluation", "History"]
     )
     with tab_image:
+        limit_mb = config.MAX_UPLOAD_BYTES // (1024 * 1024)
+        uploaded_file = st.file_uploader(
+            "Upload image",
+            type=list(config.ALLOWED_EXTENSIONS),
+            max_upload_size=limit_mb,
+            help=ui_copy.IMAGE_UPLOAD_HELP,
+            key="image_upload",
+        )
+        st.session_state.setdefault("read_number_plates", False)
+        st.session_state["read_number_plates_enabled"] = st.toggle(
+            "Read number plates",
+            key="read_number_plates",
+            help=ui_copy.VIDEO_PLATE_TOGGLE_HELP,
+        )
+        if st.session_state["read_number_plates_enabled"]:
+            st.selectbox(
+                "Plate display mode",
+                ("Masked", "Full"),
+                index=0,
+                key="plate_display_mode",
+            )
+            st.checkbox(
+                "Include plate text in exports",
+                value=False,
+                key="include_plate_text_in_exports",
+            )
+        else:
+            st.session_state["plate_display_mode"] = "Masked"
+            st.session_state["include_plate_text_in_exports"] = False
         image_tab.render(
             uploaded_file, selected_classes, confidence_threshold,
             get_detector, get_reliability_detectors, get_finetuned_detector,
@@ -271,6 +260,13 @@ def main() -> None:
     with tab_video:
         video_tab.render()
     with tab_reliability:
+        sliced = st.toggle(
+            "Sliced inference",
+            value=False,
+            key="sliced_inference",
+            help="Run each model on image tiles and merge duplicate detections.",
+        )
+        uploaded_file = st.session_state.get("image_upload")
         reliability_tab.render(
             uploaded_file, selected_classes, confidence_threshold, sliced,
             get_reliability_detectors,

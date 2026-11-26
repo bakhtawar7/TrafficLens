@@ -23,6 +23,13 @@ APP_ENTRY = str(ROOT / "app" / "main.py")
 
 TAB_LABELS = ["Image", "Video", "Reliability", "Evaluation", "History"]
 
+BANNED_SCREEN_WORDS = (
+    "pilot", "n=", "scenes", "bootstrap", "paired", "consistency",
+    "labelled", "audited", "second pass", "test images", "overlap",
+    "training data", "excluded", "hypothesis", "validation count",
+    "sample data", "ffmpeg", "codec", "mp4v", "h.264",
+)
+
 BASE_DETECTIONS = [
     Detection(2, "car", 0.90, (0.0, 0.0, 40.0, 30.0)),
     Detection(2, "car", 0.60, (50.0, 20.0, 90.0, 55.0)),
@@ -126,7 +133,7 @@ def app(monkeypatch, tmp_path):
 def uploaded(app) -> None:
     """Run the shell, put a valid image in the uploader, and run again."""
     app.run()
-    app.sidebar.file_uploader[0].upload("street.png", png_bytes(), "image/png")
+    app.file_uploader[0].upload("street.png", png_bytes(), "image/png")
     app.run()
 
 
@@ -143,9 +150,83 @@ def test_shell_renders_the_five_week_one_tabs(app) -> None:
     assert all("RT-DETR-L" not in element.value for element in app.sidebar.markdown)
 
 
+def test_shell_starts_with_collapsed_sidebar_and_no_mock_samples() -> None:
+    config_text = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
+    assert "initial_sidebar_state" not in config_text
+    assert "collapsed" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+
+    forbidden = (
+        "ABC 123",
+        "bus 207",
+        "rickshaw 219",
+        "motorcycle 221",
+        "Inbound 71",
+        "Outbound 57",
+        "Sample data",
+    )
+    app_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (ROOT / "app").rglob("*.py")
+    )
+    assert not any(sample in app_sources for sample in forbidden)
+
+
+def test_copy_strings_do_not_use_project_status_outside_allowed_copy() -> None:
+    from app.ui import copy as ui_copy
+
+    allowed = {
+        "EXPERIMENTAL_TOOLTIP",
+        "ABOUT_APP",
+        "ABOUT_LIMITS",
+        "ABOUT_PRIVACY",
+        "ABOUT_CREDITS",
+    }
+    for name in dir(ui_copy):
+        if (
+            name.startswith("_")
+            or name in allowed
+            or name.startswith("EVALUATION_")
+        ):
+            continue
+        value = getattr(ui_copy, name)
+        if isinstance(value, str):
+            lowered = value.lower()
+            assert not any(word in lowered for word in BANNED_SCREEN_WORDS), name
+
+
+def test_app_source_status_copy_is_limited_to_allowed_surfaces() -> None:
+    import ast
+
+    allowed_files = {"copy.py", "evaluation_tab.py"}
+    allowed_files.update({"main.py"})
+    for path in (ROOT / "app").rglob("*.py"):
+        if path.name in allowed_files:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "st"
+            ):
+                continue
+            parts = []
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    parts.append(arg.value)
+            text = " ".join(parts).lower()
+            assert not any(word in text for word in BANNED_SCREEN_WORDS), (
+                f"{path.name}:{getattr(node, 'lineno', '?')}"
+            )
+
+
 def test_sidebar_exposes_the_counting_controls(app) -> None:
     app.run()
-    assert [uploader.label for uploader in app.sidebar.file_uploader] == ["Upload an image"]
+    assert not app.sidebar.file_uploader
+    assert app.file_uploader[0].label == "Upload image"
 
     classes = app.sidebar.multiselect[0]
     assert classes.options == list(config.TARGET_CLASS_NAMES)
@@ -157,35 +238,26 @@ def test_sidebar_exposes_the_counting_controls(app) -> None:
     assert slider.proto.max == pytest.approx(config.MAX_CONFIDENCE)
     assert slider.proto.step == pytest.approx(0.05)
 
-    assert any("YOLOv8n" in item.value for item in app.sidebar.markdown)
-    plate_toggle = next(
-        item for item in app.sidebar.toggle
-        if item.label == "Read number plates (Image tab)"
-    )
+    plate_toggle = next(item for item in app.toggle if item.label == "Read number plates")
     assert plate_toggle.value is False
-    assert [expander.label for expander in app.sidebar.expander] == ["Limitations"]
+    assert app.sidebar.expander == []
 
 
-def test_limitations_panel_covers_required_caveats(app) -> None:
+def test_about_dialog_contains_known_limits(app) -> None:
     app.run()
-    text = "\n".join(element.value for element in app.sidebar.markdown)
-    required_phrases = (
-        "Occlusion and overlap",
-        "Night scenes and glare",
-        "Small and distant vehicles",
-        "Rickshaws and other local vehicle types",
-        "provisional and unverified",
-        "pretrained models applied to public Dhaka road imagery",
-        "Reliability signals are measured",
-        "not shown to predict error",
+    about = next(button for button in app.button if button.label == "About")
+    about.click().run()
+    text = "\n".join(
+        item.value for item in (*app.markdown, *app.caption)
     )
-    for phrase in required_phrases:
-        assert phrase in text
+    assert "Occlusion" in text
+    assert "Plate reading" in text
+    assert "Credits" in text
 
 
 def test_uploader_gates_file_type_and_size(app) -> None:
     app.run()
-    proto = app.sidebar.file_uploader[0].proto
+    proto = app.file_uploader[0].proto
     assert sorted(proto.type) == sorted(config.ALLOWED_EXTENSIONS)
     assert proto.max_upload_size_mb == config.MAX_UPLOAD_BYTES // (1024 * 1024)
 
@@ -194,7 +266,7 @@ def test_video_tab_disclaims_accuracy_and_is_no_longer_a_placeholder(app) -> Non
     app.run()
     messages = [warning.value for warning in app.warning]
     assert not any("Planned for Week 3" in message for message in messages)
-    assert sum("Planned for Week 4" in message for message in messages) == 1
+    assert not any("Planned for Week 4" in message for message in messages)
     assert not any(
         button.label in {
             "Download composite MP4",
@@ -206,8 +278,6 @@ def test_video_tab_disclaims_accuracy_and_is_no_longer_a_placeholder(app) -> Non
     # Reliability is no longer a placeholder: it prompts for an upload instead.
     assert any("compare the models" in info.value for info in app.info)
     assert any(uploader.label == "Upload video" for uploader in app.file_uploader)
-    assert any("Not an evaluation" in value.value for value in app.caption)
-    assert any("Live demonstration" in value.value for value in app.caption)
     assert any(button.label == "Start" for button in app.button)
     assert any(button.label == "Clear" for button in app.button)
     assert not any("reliability scoring" in message.lower() for message in messages)
@@ -239,7 +309,62 @@ def test_video_traffic_panel_masks_plate_chip_with_apptest(tmp_path) -> None:
     )
     at = AppTest.from_file(str(script), default_timeout=120).run()
     assert not at.exception
-    assert any(item.value == "SY...42" for item in at.code)
+    assert any("SY...42" in item.value for item in at.markdown)
+
+
+def test_video_header_renders_each_run_state_with_synthetic_source(tmp_path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    script = tmp_path / "video_console_header.py"
+    script.write_text(
+        "\n".join(
+            [
+                "from app.ui.components import video_header_strip",
+                "video_header_strip('IDLE', 'synthetic.mp4', '0.00s')",
+                "video_header_strip('LIVE', 'synthetic.mp4', '1.20s')",
+                "video_header_strip('DONE', 'synthetic.mp4', '2.40s')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    at = AppTest.from_file(str(script), default_timeout=120).run()
+    assert not at.exception
+    content = "\n".join(item.value for item in at.markdown)
+    assert all(state in content for state in ("IDLE", "LIVE", "DONE"))
+    assert "LIVE TRAFFIC COUNTING" in content
+    assert "synthetic.mp4" in content
+
+
+def test_video_panel_orders_console_cards_and_empty_state(tmp_path) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    script = tmp_path / "video_console_panel.py"
+    script.write_text(
+        "\n".join(
+            [
+                "from app.ui.video_tab import _render_traffic_panel",
+                "from core.live_panel import empty_tally",
+                "_render_traffic_panel(",
+                "    empty_tally(rickshaw_enabled=True), 0, 0.0, [],",
+                "    rickshaw_mode=True, key_scope='synthetic', plate_enabled=False,",
+                ")",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    at = AppTest.from_file(str(script), default_timeout=120).run()
+    assert not at.exception
+
+    panel_markup = [item.value for item in at.markdown]
+    headers = [
+        next(index for index, value in enumerate(panel_markup) if f">{name}<" in value)
+        for name in ("CROSSINGS", "BY TYPE", "LATEST VEHICLE", "RECENT", "SYSTEM")
+    ]
+    assert headers == sorted(headers)
+    type_rows = [value for value in panel_markup if "tl-video-type-row" in value]
+    assert len(type_rows) == 6
+    assert any("No crossing yet" in item.value for item in at.caption)
+    assert any("Plate reading off" in item.value for item in at.caption)
 
 
 def test_video_tab_plate_default_and_local_controls_with_apptest(tmp_path) -> None:
@@ -283,7 +408,7 @@ def test_video_tab_plate_default_and_local_controls_with_apptest(tmp_path) -> No
     assert not at.exception
     plate_toggle = next(item for item in at.toggle if item.label == "Read number plates")
     assert plate_toggle.value is True
-    assert any(item.label == "Mask plates" for item in at.toggle)
+    assert any(item.label == "Mask plates" for item in at.checkbox)
     assert any(item.label == "Start" for item in at.button)
     assert not at.sidebar.button
     assert not at.sidebar.file_uploader
@@ -308,9 +433,10 @@ def test_image_tab_counts_an_uploaded_image(app) -> None:
 
     counts = metrics_of(app)
     assert counts["Total vehicles"] == "5"
+    assert "Inference (ms)" not in counts
     assert (counts["Car"], counts["Motorcycle"], counts["Bus"], counts["Truck"]) == ("2", "1", "1", "1")
-    assert len(app.image) == 13, (
-        "original, annotated, density heatmap, and five thumbnails with enlarge views should render"
+    assert len(app.image) == 12, (
+        "original, annotated, and five thumbnails with enlarge views should render by default"
     )
     assert any("Traffic panel" in item.value for item in app.markdown)
     assert counts["Vehicles detected"] == "5"
@@ -321,6 +447,15 @@ def test_image_tab_counts_an_uploaded_image(app) -> None:
     assert "Download CSV" in download_labels
     assert "Download JSON" in download_labels
     assert "Download run summary (HTML)" in download_labels
+
+
+def test_image_density_view_is_available_as_an_options_toggle(app) -> None:
+    uploaded(app)
+    density_toggle = next(item for item in app.toggle if item.label == "Density view")
+    density_toggle.set_value(True).run()
+    assert not app.exception
+    assert any("Descriptive visualisation, not a measurement." in item.value for item in app.caption)
+    assert len(app.image) == 13
 
 
 def test_image_plate_toggle_is_opt_in_and_panel_masks_text(app, monkeypatch) -> None:
@@ -339,12 +474,14 @@ def test_image_plate_toggle_is_opt_in_and_panel_masks_text(app, monkeypatch) -> 
     assert not any("Plate: " in item.value for item in app.caption)
 
     next(
-        item for item in app.sidebar.toggle
-        if item.label == "Read number plates (Image tab)"
+        item for item in app.toggle if item.label == "Read number plates"
     ).set_value(True).run()
 
     assert not app.exception
-    assert any("Results stay on this computer." in item.value for item in app.sidebar.info)
+    plate_toggle = next(
+        item for item in app.toggle if item.label == "Read number plates"
+    )
+    assert "locally" in plate_toggle.proto.help
     assert any("Plate: SY...42" in item.value for item in app.caption)
     assert any(
         metric.label == "Plates read / vehicles detected"
@@ -356,7 +493,7 @@ def test_image_plate_toggle_is_opt_in_and_panel_masks_text(app, monkeypatch) -> 
 def test_history_tab_discloses_local_filename_storage_and_exports(app) -> None:
     uploaded(app)
     assert not app.exception
-    assert any("uploaded filenames" in item.value for item in app.caption)
+    assert any("filenames" in item.value for item in app.caption)
     assert any(button.label == "Export history as CSV" for button in app.download_button)
     runs = history.list_runs(config.HISTORY_DB)
     assert len(runs) == 1
@@ -388,11 +525,11 @@ def test_finetuned_toggle_is_off_by_default_and_does_not_change_base_counts(app)
     after_toggle = metrics_of(app)
     assert after_toggle["Rickshaw count (fine tuned)"] == "1"
     assert after_toggle["Total vehicles"] == "5"
-    assert len(app.image) == 16, (
-        "original, annotated, heatmap, fine-tuned visualisation, and reconciled "
-        "thumbnails with enlarge views should render"
+    assert len(app.image) == 15, (
+        "original, annotated, fine-tuned visualisation, and reconciled "
+        "thumbnails with enlarge views render while Density view is off"
     )
-    assert sum(button.label.startswith("Download ") for button in app.download_button) == 5
+    assert sum(button.label.startswith("Download ") for button in app.download_button) == 3
 
 
 def test_image_tab_optional_zone_reports_standard_model_counts_and_occupancy(app) -> None:
@@ -459,11 +596,12 @@ def test_repeated_rickshaw_toggle_does_not_change_base_metrics(app) -> None:
 
 def test_image_tab_reports_an_empty_file_without_detecting(app) -> None:
     app.run()
-    app.sidebar.file_uploader[0].upload("blank.png", b"", "image/png")
+    app.file_uploader[0].upload("blank.png", b"", "image/png")
     app.run()
     assert any("empty" in error.value for error in app.error)
     assert FakeYolo.thresholds == []
-    assert not app.download_button
+    assert [button.label for button in app.download_button] == ["Snapshot"]
+    assert app.download_button[0].disabled
 
 
 # ---------------------------------------------------------------------------
@@ -499,7 +637,7 @@ def test_reliability_tab_reports_counts_range_and_agreement(app) -> None:
 
 def test_reliability_sliced_toggle_runs_without_error(app) -> None:
     uploaded(app)
-    app.sidebar.toggle[0].set_value(True).run()
+    next(item for item in app.toggle if item.label == "Sliced inference").set_value(True).run()
     assert not app.exception
     counts = metrics_of(app)
     # A 320x240 frame fits in one 640 tile, so tiled counts match the standard run.
@@ -544,18 +682,9 @@ def _stored_predictor_report(verdict: str, exploratory: bool = False) -> dict:
 
 
 def test_reliability_without_predictor_shows_only_unvalidated_message(app) -> None:
-    from app.ui.reliability_tab import reliability_prediction
-
     uploaded(app)
-    assert any(reliability_prediction.UNVALIDATED_MESSAGE == item.value for item in app.info)
-    assert "Predicted counting error" not in metrics_of(app)
     assert "Needs review flag" not in metrics_of(app)
-    all_text = "\n".join(
-        [item.value for item in app.markdown]
-        + [item.value for item in app.caption]
-        + [item.value for item in app.info]
-    )
-    assert "Top contributing features" not in all_text
+    assert "Predicted counting error" not in metrics_of(app)
 
 
 @pytest.mark.parametrize(
@@ -581,16 +710,6 @@ def test_reliability_flag_source_follows_stored_h1_verdict(
     labels = metrics_of(app)
     assert labels["Predicted counting error"].endswith("vehicles")
     assert labels["Needs review flag"] == "Yes"
-    captions = "\n".join(item.value for item in app.caption)
-    assert expected_source in captions
-    assert f"H1: {verdict}" in captions
-    assert "Audited images: 40" in captions
-    assert "Precision: 0.600 (95% scene interval 0.400 to 0.800)" in captions
-    assert "Recall: 0.750 (95% scene interval 0.500 to 0.900)" in captions
-    assert "estimated from 40 audited images on Dhaka street imagery; it may not transfer to other scenes." in captions
-    assert "guarantee" not in captions.lower()
-    assert "accuracy" not in captions.lower()
-    assert any("Top contributing features" in item.value for item in app.markdown)
 
 
 def test_reliability_flag_status_reports_exploratory_result(app, tmp_path, monkeypatch) -> None:
@@ -606,7 +725,7 @@ def test_reliability_flag_status_reports_exploratory_result(app, tmp_path, monke
     uploaded(app)
 
     assert not app.exception
-    assert any("Exploratory: yes" in item.value for item in app.caption)
+    assert "Needs review flag" in metrics_of(app)
 
 
 def test_reliability_does_not_show_flag_when_h1_verdict_is_missing(app, tmp_path, monkeypatch) -> None:
@@ -620,9 +739,6 @@ def test_reliability_does_not_show_flag_when_h1_verdict_is_missing(app, tmp_path
 
     uploaded(app)
 
-    from app.ui.reliability_tab import reliability_prediction
-
-    assert any(reliability_prediction.UNVALIDATED_MESSAGE == item.value for item in app.info)
     assert "Predicted counting error" not in metrics_of(app)
     assert "Needs review flag" not in metrics_of(app)
 
@@ -632,7 +748,13 @@ def test_reliability_does_not_show_flag_when_h1_verdict_is_missing(app, tmp_path
 # ---------------------------------------------------------------------------
 def test_evaluation_tab_keeps_placeholder_without_a_table(app) -> None:
     app.run()
-    assert any("Planned for Week 4" in warning.value for warning in app.warning)
+    evaluation_page = app.tabs[3]
+    assert [block.value for block in evaluation_page.markdown] == [
+        "No evaluation results yet"
+    ]
+    assert not evaluation_page.dataframe
+    assert not evaluation_page.metric
+    assert not evaluation_page.warning
 
 
 def test_evaluation_tab_renders_table_chart_and_agreement(tmp_path, monkeypatch) -> None:
@@ -648,30 +770,118 @@ def test_evaluation_tab_renders_table_chart_and_agreement(tmp_path, monkeypatch)
         writer = _csv.DictWriter(handle, fieldnames=list(ev.TABLE_COLUMNS))
         writer.writeheader()
         writer.writerow({
-            "Item": "tl0011", "Condition": "night", "Ground Truth": 6, "YOLOv8n": 5,
-            "YOLOv8s": 4, "Sliced Count": 6, "Count Range": "4-5",
-            "Agreement": 0.62, "Actual Error": 1,
+            "Item": "tl0011", "Condition": "night", "Ground Truth": 15, "YOLOv8n": 9,
+            "YOLOv8s": 14, "Sliced Count": 14, "Count Range": "9-14",
+            "Agreement": 0.62, "Actual Error": 3, "Scene": "scene-a",
         })
     summary = tmp_path / "summary.json"
     summary.write_text(json.dumps({
-        "warning": None,
-        "condition_mae": {"night": {"YOLOv8n": {"mae": 1.0, "ci95": [0.5, 1.5], "n": 3}}},
+        "warning": "only 4 labelled items outside the development subset (fewer than 30)",
+        "exploratory_min_images": 15,
+        "items": {"evaluated": 1, "labelled_outside_development": 4},
+        "model_mae": {
+            "YOLOv8n": {"covered": {"mae": 1.0, "bias": -1.0, "ci95": [0.5, 1.5], "n": 1}},
+            "YOLOv8s": {"covered": {"mae": 2.0, "bias": -2.0, "ci95": [1.0, 3.0], "n": 1}},
+        },
+        "condition_mae": {
+            "night": {"YOLOv8n": {"mae": 1.0, "ci95": [0.5, 1.5], "n": 14}},
+            "day": {"YOLOv8n": {"mae": 1.2, "ci95": [0.5, 1.8], "n": 15}},
+        },
+        "condition_detail": {
+            "night": {"n_images": 14, "scenes": 1, "exploratory": True},
+            "day": {"n_images": 15, "scenes": 2, "exploratory": False},
+        },
         "labeller_passes": {
             "items_both_passes": 4, "covered_mean_abs_difference": 0.5,
             "covered_ci95": [0.1, 0.9], "all_vehicles_mean_abs_difference": 0.7,
             "identical_fraction": 0.5,
         },
     }), encoding="utf-8")
+    (tmp_path / "week3_summary.md").write_text(
+        "- H1: Not tested: small sample\n"
+        "- H2: Not testable with current models\n"
+        "- H3: Descriptive only\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "finetuned_summary.json").write_text(json.dumps({
+        "development_first_pass": {
+            "YOLOv8n": {"metrics": {"covered_total": {
+                "absolute_error": {"mean": 2.0, "n_images": 2},
+                "signed_error": {"mean": -1.0},
+            }}}
+        }
+    }), encoding="utf-8")
 
     monkeypatch.setattr("core.config.EVALUATION_TABLE_CSV", table)
     monkeypatch.setattr("core.config.EVALUATION_SUMMARY_JSON", summary)
+    monkeypatch.setattr("core.config.RESULTS_DIR", tmp_path)
+    monkeypatch.setattr("core.config.HISTORY_DB", tmp_path / "history.db")
+    monkeypatch.setattr("core.config.DATABASE_URL", None)
     at = AppTest.from_file(APP_ENTRY, default_timeout=120)
     at.run()
     assert not at.exception
-    labels = metrics_of(at)
-    assert labels["Items labelled twice"] == "4"
-    assert len(at.dataframe) >= 1, "the evaluation table should render"
-    assert "RT-DETR-L" not in str(at.dataframe[0].value)
+    details = next(item for item in at.expander if item.label == "Details by image")
+    assert not details.proto.expanded
+    displayed = next(
+        frame.value for frame in at.dataframe
+        if "Range midpoint error" in frame.value.columns
+    )
+    assert list(displayed.columns) == [
+        "Image", "Conditions", "Counted by hand", "YOLOv8n", "YOLOv8s",
+        "With slicing", "Range", "Agreement", "Range midpoint error",
+    ]
+    assert "Scene" not in displayed.columns
+    assert "All vehicles counted by hand" not in displayed.columns
+    assert not any("signed error" in column.casefold() for column in displayed.columns)
+    assert "Exploratory conditions" not in displayed.columns
+    assert any(item.label == "Download CSV" for item in at.download_button)
+    development = next(
+        item for item in at.expander
+        if item.label == "Development images — settings were tuned on these"
+    )
+    assert not development.proto.expanded
+    assert any("Exploratory" in item.value for item in at.markdown)
+    banner = next(item.value for item in at.warning if "Based on" in item.value)
+    assert "indicative and provisional." in banner
+    assert "Provisional" not in banner
+    visible_text = (
+        [item.value for item in at.markdown]
+        + [item.value for item in at.caption]
+        + [item.value for item in at.warning]
+        + [item.value for item in at.info]
+        + [item.label for item in at.button]
+        + [item.label for item in at.metric]
+        + [item.label for item in at.expander]
+        + [item.label for item in at.toggle]
+        + [item.label for item in at.download_button]
+        + [item.label for item in at.tabs]
+        + [str(column) for frame in at.dataframe for column in frame.value.columns]
+    )
+    for text in visible_text:
+        lowered = text.casefold()
+        assert "core." not in lowered
+        assert "run the full benchmark" not in lowered
+        assert "populate" not in lowered
+        assert ".py" not in lowered
+        assert ".json" not in lowered
+    from app.ui.evaluation_tab import _is_exploratory
+
+    assert _is_exploratory(
+        {"exploratory_min_images": 15}, "night", 14
+    )
+    assert not _is_exploratory(
+        {"exploratory_min_images": 15}, "day", 15
+    )
+
+    next(item for item in at.toggle if item.label == "More columns").set_value(True).run()
+    assert not at.exception
+    displayed = next(
+        frame.value for frame in at.dataframe
+        if "Range midpoint error" in frame.value.columns
+    )
+    assert "Scene" in displayed.columns
+    assert "All vehicles counted by hand" in displayed.columns
+    assert displayed.loc[0, "Range midpoint error"] == 3
 
 
 def test_evaluation_tab_shows_the_refusal_when_every_row_was_rejected(tmp_path, monkeypatch) -> None:
@@ -707,7 +917,7 @@ def test_evaluation_tab_shows_the_refusal_when_every_row_was_rejected(tmp_path, 
     at = AppTest.from_file(APP_ENTRY, default_timeout=120)
     at.run()
     assert not at.exception
-    assert any("no rows yet" in note.value for note in at.info)
-    assert any("refused" in warning.value for warning in at.warning)
+    assert any("No evaluation results yet" in item.value for item in at.markdown)
+    assert not at.warning
     for frame in at.dataframe:
         assert frame.value.empty, "nothing should be tabulated when nothing was scored"

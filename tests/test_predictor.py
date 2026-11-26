@@ -204,16 +204,16 @@ def test_runner_completes_on_synthetic_evaluation_only(tmp_path: Path, capsys):
         writer = csv.DictWriter(handle, fieldnames=list(features.TABLE_COLUMNS))
         writer.writeheader()
         for index, item_id in enumerate(ids):
-            writer.writerow({
+            row = {
                 "item_id": item_id,
                 "settings_sha256": "synthetic",
                 "mean_brightness": index,
-                "yolov8n_mean_confidence": 0.5,
-                "yolov8s_mean_confidence": 0.5,
-                "rtdetr-l_mean_confidence": 0.5,
                 "cross_family_count_disagreement": index / len(ids),
                 "within_family_count_disagreement": 0.1,
-            })
+            }
+            for column in features.TABLE_COLUMNS:
+                row.setdefault(column, 0.5 if column.endswith("_mean_confidence") else "")
+            writer.writerow(row)
     with evaluation_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=["Item", "Actual Error", "Scene"])
         writer.writeheader()

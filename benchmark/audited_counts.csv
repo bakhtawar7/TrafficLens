@@ -1,37 +1,76 @@
-item_id,role,labeller_pass,car,bus,truck,motorcycle,rickshaw,loader_rickshaw,other,notes
-tl0005,development,1,6,5,1,1,2,0,0,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0006,development,1,2,0,1,2,0,0,0,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0009,development,1,0,0,0,0,2,0,1,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles; no covered vehicles present
-tl0011,development,1,3,0,0,0,3,0,3,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0013,development,1,0,0,4,0,0,0,0,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0016,development,1,1,8,1,0,0,0,0,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0018,development,1,26,1,0,6,0,0,0,"auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles; dense scene, counts may be off by a few"
-tl0023,development,1,0,3,0,1,1,0,0,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0031,development,1,7,3,0,0,9,0,0,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0039,development,1,1,0,0,3,0,0,2,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles
-tl0007,evaluation,1,5,4,0,9,0,0,2,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0008,evaluation,1,4,1,2,2,3,0,3,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0022,evaluation,1,0,8,1,0,0,0,1,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0029,evaluation,1,4,4,1,2,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0035,evaluation,1,0,0,2,0,2,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0036,evaluation,1,0,0,1,0,3,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0038,evaluation,1,2,0,0,4,2,0,2,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0043,evaluation,1,10,1,1,3,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0044,evaluation,1,1,1,0,2,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0046,evaluation,1,10,1,0,4,9,0,5,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0049,evaluation,1,2,3,0,1,0,0,1,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0070,evaluation,1,12,1,0,0,4,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0075,evaluation,1,0,0,1,0,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md
-tl0007,evaluation,2,5,3,0,3,0,0,2,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0008,evaluation,2,4,1,2,2,3,0,2,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0022,evaluation,2,0,8,0,0,0,0,1,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0029,evaluation,2,5,3,1,2,1,0,1,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0035,evaluation,2,0,0,2,0,2,0,0,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0036,evaluation,2,0,0,1,0,3,0,0,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0038,evaluation,2,0,0,0,4,2,0,2,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0043,evaluation,2,12,1,1,3,1,0,0,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0044,evaluation,2,0,1,0,2,1,0,0,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0046,evaluation,2,11,0,0,0,10,0,6,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0049,evaluation,2,2,3,0,0,1,0,2,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0070,evaluation,2,16,1,0,0,3,0,0,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
-tl0075,evaluation,2,0,0,1,0,1,0,0,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+item_id,pass1_car,pass1_bus,pass1_truck,pass1_motorcycle,pass1_rickshaw,pass1_loader_rickshaw,pass1_other,pass2_car,pass2_bus,pass2_truck,pass2_motorcycle,pass2_rickshaw,pass2_loader_rickshaw,pass2_other,pass1_notes,pass2_notes
+tl0001,,,,,,,,,,,,,,,,
+tl0002,,,,,,,,,,,,,,,,
+tl0003,,,,,,,,,,,,,,,,
+tl0004,,,,,,,,,,,,,,,,
+tl0005,6,5,1,1,2,0,0,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0006,2,0,1,2,0,0,0,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0007,5,4,0,9,0,0,2,5,3,0,3,0,0,2,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0008,4,1,2,2,3,0,3,4,1,2,2,3,0,2,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0009,0,0,0,0,2,0,1,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles; no covered vehicles present,
+tl0010,,,,,,,,,,,,,,,,
+tl0011,3,0,0,0,3,0,3,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0012,,,,,,,,,,,,,,,,
+tl0013,0,0,4,0,0,0,0,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0014,,,,,,,,,,,,,,,,
+tl0015,,,,,,,,,,,,,,,,
+tl0016,1,8,1,0,0,0,0,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0017,,,,,,,,,,,,,,,,
+tl0018,26,1,0,6,0,0,0,,,,,,,,"auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles; dense scene, counts may be off by a few",
+tl0019,,,,,,,,,,,,,,,,
+tl0020,,,,,,,,,,,,,,,,
+tl0021,,,,,,,,,,,,,,,,
+tl0022,0,8,1,0,0,0,1,0,8,0,0,0,0,1,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0023,0,3,0,1,1,0,0,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0024,,,,,,,,,,,,,,,,
+tl0025,,,,,,,,,,,,,,,,
+tl0026,,,,,,,,,,,,,,,,
+tl0027,,,,,,,,,,,,,,,,
+tl0028,,,,,,,,,,,,,,,,
+tl0029,4,4,1,2,1,0,0,5,3,1,2,1,0,1,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0030,,,,,,,,,,,,,,,,
+tl0031,7,3,0,0,9,0,0,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0032,,,,,,,,,,,,,,,,
+tl0033,,,,,,,,,,,,,,,,
+tl0034,,,,,,,,,,,,,,,,
+tl0035,0,0,2,0,2,0,0,0,0,2,0,2,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0036,0,0,1,0,3,0,0,0,0,1,0,3,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0037,,,,,,,,,,,,,,,,
+tl0038,2,0,0,4,2,0,2,0,0,0,4,2,0,2,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0039,1,0,0,3,0,0,2,,,,,,,,auto rickshaws counted as rickshaw; tangas counted as other; bicycles counted as other; bikes mean motorcycles,
+tl0040,,,,,,,,,,,,,,,,
+tl0041,,,,,,,,,,,,,,,,
+tl0042,,,,,,,,,,,,,,,,
+tl0043,10,1,1,3,1,0,0,12,1,1,3,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0044,1,1,0,2,1,0,0,0,1,0,2,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0045,,,,,,,,,,,,,,,,
+tl0046,10,1,0,4,9,0,5,11,0,0,0,10,0,6,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0047,,,,,,,,,,,,,,,,
+tl0048,,,,,,,,,,,,,,,,
+tl0049,2,3,0,1,0,0,1,2,3,0,0,1,0,2,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0050,,,,,,,,,,,,,,,,
+tl0051,,,,,,,,,,,,,,,,
+tl0052,,,,,,,,,,,,,,,,
+tl0053,,,,,,,,,,,,,,,,
+tl0054,,,,,,,,,,,,,,,,
+tl0055,,,,,,,,,,,,,,,,
+tl0056,,,,,,,,,,,,,,,,
+tl0057,,,,,,,,,,,,,,,,
+tl0058,,,,,,,,,,,,,,,,
+tl0059,,,,,,,,,,,,,,,,
+tl0060,,,,,,,,,,,,,,,,
+tl0061,,,,,,,,,,,,,,,,
+tl0062,,,,,,,,,,,,,,,,
+tl0063,,,,,,,,,,,,,,,,
+tl0064,,,,,,,,,,,,,,,,
+tl0065,,,,,,,,,,,,,,,,
+tl0066,,,,,,,,,,,,,,,,
+tl0067,,,,,,,,,,,,,,,,
+tl0068,,,,,,,,,,,,,,,,
+tl0069,,,,,,,,,,,,,,,,
+tl0070,12,1,0,0,4,0,0,16,1,0,0,3,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"
+tl0071,,,,,,,,,,,,,,,,
+tl0072,,,,,,,,,,,,,,,,
+tl0073,,,,,,,,,,,,,,,,
+tl0074,,,,,,,,,,,,,,,,
+tl0075,0,0,1,0,1,0,0,0,0,1,0,1,0,0,first pass; category rules per Category decisions in docs/labelling_protocol.md,"second pass, counted blind; categories not listed were recorded as zero; category rules per Category decisions in docs/labelling_protocol.md"

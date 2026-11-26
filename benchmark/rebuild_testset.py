@@ -1,9 +1,8 @@
 """Rebuild the TrafficLens test set from the original dataset archive.
 
-This script re-applies the three-stage pipeline (clean, tag, build) to a local copy
-of the Dhaka-AI archive. It is provided so that a reviewer who has access to the
-original dataset can verify that the benchmark images are identical to those produced
-by the published seeded selection.
+This script re-applies the clean, tag, initial-build, and expansion stages to a local
+copy of the Dhaka-AI archive. The resulting images are written to the project test-set
+directory, not to this image-free benchmark release.
 
 Requirements
 ------------
@@ -15,19 +14,19 @@ Usage
 -----
 ::
 
-    python benchmark/rebuild_testset.py --source C:/path/to/archive [--dry-run]
+    python benchmark/rebuild_testset.py --source "<dataset directory>" [--dry-run]
 
 The ``--dry-run`` flag logs what would happen without writing any file.
 
 Verification
 ------------
-After running, compare the SHA-256 checksums of the rebuilt images against
-``benchmark/checksums.json``::
+After running, use the project test-set checker and verify the image-free release::
 
+    python scripts/check_testset.py
     python benchmark/verify.py
 
-Any hash mismatch means the archive copy differs from the one used to build the
-published benchmark.
+The benchmark manifest covers released metadata and scripts; it does not include
+checksums for image files, because no images are distributed here.
 
 Seed
 ----
@@ -63,6 +62,23 @@ def main() -> None:
         [sys.executable, str(ROOT / "scripts" / "clean_dataset.py"), "--source", str(source)],
         [sys.executable, str(ROOT / "scripts" / "tag_dataset.py"), "--source", str(source)],
         [sys.executable, str(ROOT / "scripts" / "build_testset.py"), "--source", str(source), "--apply"],
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "expand_testset.py"),
+            "--source",
+            str(source),
+            "--seed",
+            "20261028",
+            "--min-eval",
+            "65",
+            "--min-per-tag",
+            "8",
+            "--min-rick-images",
+            "15",
+            "--target-total",
+            "75",
+            "--apply",
+        ],
         [sys.executable, str(ROOT / "scripts" / "check_testset.py")],
     ]
 

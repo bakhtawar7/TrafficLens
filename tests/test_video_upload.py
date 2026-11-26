@@ -9,8 +9,10 @@ import csv
 import gc
 import hashlib
 import struct
+import sys
 import tempfile
 import threading
+import types
 from pathlib import Path
 
 import cv2
@@ -23,10 +25,13 @@ from core.plates import PlateDetection, PlateOCR
 from core.video_counting import (
     VideoProcessingError,
     _create_bytetrack,
+    _pad_frame_even,
     benchmark_quality_presets,
     crossing_csv_with_source_note,
     draw_line_on_frame,
+    encode_h264,
     file_content_hash,
+    ffmpeg_diagnostics,
     list_sample_clips,
     process_video,
     process_video_upload,
@@ -183,6 +188,77 @@ def test_empty_file_is_rejected(tmp_path):
     p.write_bytes(b"")
     with pytest.raises(VideoProcessingError, match="empty"):
         validate_video_file(p)
+
+
+def test_odd_frame_is_padded_without_resizing_and_transcodes_to_playable_h264(tmp_path):
+    diagnostics = ffmpeg_diagnostics()
+    assert diagnostics["path"]
+    assert diagnostics["libx264"] is True
+    raw_path = tmp_path / "odd.avi"
+    output_path = tmp_path / "playable.mp4"
+    frame = np.zeros((241, 321, 3), dtype=np.uint8)
+    frame[20:80, 30:100] = (0, 255, 0)
+    padded = _pad_frame_even(frame)
+    assert padded.shape == (242, 322, 3)
+    assert np.array_equal(padded[:241, :321], frame)
+    assert np.all(padded[241, :, :] == 0)
+    assert np.all(padded[:, 321, :] == 0)
+
+    writer = cv2.VideoWriter(
+        str(raw_path), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (322, 242)
+    )
+    assert writer.isOpened()
+    writer.write(padded)
+    writer.release()
+
+    assert encode_h264(raw_path, output_path)
+    capture = cv2.VideoCapture(str(output_path))
+    try:
+        ok, decoded = capture.read()
+        assert capture.isOpened() and ok
+        assert decoded.shape == (242, 322, 3)
+        assert float(decoded[40, 60, 1]) > 150
+        assert output_path.stat().st_size > 0
+    finally:
+        capture.release()
+
+
+def test_missing_ffmpeg_returns_false_without_creating_empty_output(tmp_path, monkeypatch):
+    from core import video_counting
+
+    raw_path = tmp_path / "raw.mp4"
+    output_path = tmp_path / "encoded.mp4"
+    raw_path.write_bytes(b"synthetic raw video")
+    monkeypatch.setattr(
+        video_counting, "resolve_ffmpeg_executable", lambda: (None, "unavailable")
+    )
+
+    assert not encode_h264(raw_path, output_path)
+    assert raw_path.is_file()
+    assert not output_path.exists()
+
+
+def test_ffmpeg_resolution_prefers_path_then_bundled_executable(tmp_path, monkeypatch):
+    from core import video_counting
+
+    path_binary = tmp_path / "path-ffmpeg.exe"
+    bundled_binary = tmp_path / "bundled-ffmpeg.exe"
+    path_binary.write_bytes(b"")
+    bundled_binary.write_bytes(b"")
+
+    monkeypatch.setattr(video_counting.shutil, "which", lambda _name: str(path_binary))
+    assert video_counting.resolve_ffmpeg_executable() == (str(path_binary), "PATH")
+
+    monkeypatch.setattr(video_counting.shutil, "which", lambda _name: None)
+    monkeypatch.setitem(
+        sys.modules,
+        "imageio_ffmpeg",
+        types.SimpleNamespace(get_ffmpeg_exe=lambda: str(bundled_binary)),
+    )
+    assert video_counting.resolve_ffmpeg_executable() == (
+        str(bundled_binary),
+        "imageio-ffmpeg",
+    )
 
 
 def test_corrupt_file_is_rejected(tmp_path):
@@ -469,6 +545,7 @@ def test_live_view_with_rickshaw_mode_off_preserves_crossing_output(tmp_path):
     assert live.inbound_by_class == standard.inbound_by_class
     assert live.outbound_by_class == standard.outbound_by_class
     assert live_updates
+    assert all("source_frame" in state for _, state in live_updates)
     capture = cv2.VideoCapture(str(tmp_path / "live.mp4"))
     assert capture.isOpened()
     assert int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) > 160
@@ -964,8 +1041,8 @@ def test_zero_frame_video_raises_clear_error(tmp_path):
 # 17. Streamlit app test: upload flow (no model weights needed)
 # ---------------------------------------------------------------------------
 
-def test_video_tab_upload_renders_note_and_notice_on_synthetic_upload(tmp_path, monkeypatch):
-    """The Video tab should validate a synthetic upload and show its source-note controls."""
+def test_video_tab_upload_renders_source_note_without_disclaimer(tmp_path, monkeypatch):
+    """The Video tab should show source-note controls without a permanent disclaimer."""
     try:
         from streamlit.testing.v1 import AppTest
     except ImportError:
@@ -983,17 +1060,16 @@ def test_video_tab_upload_renders_note_and_notice_on_synthetic_upload(tmp_path, 
         at.run()
         assert not at.exception
         all_text = [m.value for m in at.markdown]
-        assert any("demonstration" in t.lower() for t in all_text)
+        assert any("Upload" in t or "video" in t.lower() for t in all_text)
         video = _write_crossing_video(tmp_path / "apptest")
         uploader = next(item for item in at.file_uploader if item.label == "Upload video")
         uploader.upload(video.name, video.read_bytes(), "video/mp4")
         at.run()
         assert not at.exception
-        notice = (
-            "Your video is processed on this computer and is not kept after processing. "
-            "You are responsible for having the right to use it."
+        assert not any(
+            "not kept after processing" in item.value.casefold()
+            for item in at.info
         )
-        assert any(notice in item.value for item in at.info)
         assert any(
             item.label == "Source or licence note (optional)"
             for item in at.text_input

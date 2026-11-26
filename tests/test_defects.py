@@ -90,7 +90,7 @@ def test_locked_history_database_returns_clear_error_without_blocking_counting(t
     blocker = __import__("sqlite3").connect(database, timeout=0.1)
     blocker.execute("BEGIN EXCLUSIVE")
     try:
-        with pytest.raises(history.HistoryStoreError, match="unavailable or corrupt"):
+        with pytest.raises(history.HistoryStoreError, match="locked|unavailable"):
             history.record_run(
                 {
                     "input_filename": "road.jpg",

@@ -7,6 +7,9 @@ into the same error family so callers can catch a single base type.
 from __future__ import annotations
 
 import os
+from io import BytesIO
+
+from PIL import Image
 
 import cv2
 import numpy as np
@@ -66,6 +69,34 @@ class CorruptImageError(TrafficLensInputError):
     )
 
 
+class UnsupportedAnimatedImageError(TrafficLensInputError):
+    """Raised when an image file contains multiple frames."""
+
+    message = (
+        "The uploaded image is animated. The app accepts only still images. "
+        "Please export one frame or choose a JPG, PNG, or non-animated WEBP."
+    )
+
+
+class InvalidImageDimensionsError(TrafficLensInputError):
+    """Raised when image dimensions are unusable or too large."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width = width
+        self.height = height
+        if width < 2 or height < 2:
+            self.message = (
+                "The uploaded image is only 1 pixel wide or high. "
+                "Please choose an image with at least 2 pixels in both dimensions."
+            )
+        else:
+            self.message = (
+                f"The uploaded image is too large to process safely "
+                f"({width} × {height} pixels). Please resize it before uploading."
+            )
+        super().__init__(self.message)
+
+
 def validate_image_input(
     filename: str,
     data: bytes,
@@ -104,8 +135,22 @@ def decode_image(data: bytes) -> np.ndarray:
     Raises:
         CorruptImageError: the bytes are not a decodable image.
     """
+    try:
+        with Image.open(BytesIO(data)) as still:
+            if getattr(still, "n_frames", 1) > 1:
+                raise UnsupportedAnimatedImageError()
+    except UnsupportedAnimatedImageError:
+        raise
+    except (OSError, ValueError):
+        pass
+
     buffer = np.frombuffer(data, dtype=np.uint8)
     image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
     if image is None:
         raise CorruptImageError()
+    height, width = image.shape[:2]
+    if width < 2 or height < 2:
+        raise InvalidImageDimensionsError(width, height)
+    if width > 20_000 or height > 20_000 or width * height > 80_000_000:
+        raise InvalidImageDimensionsError(width, height)
     return image

@@ -14,6 +14,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import math
 import shutil
 import subprocess
@@ -31,6 +32,8 @@ import supervision as sv
 
 from . import config, live_panel, plates, settings
 from .detector import Detection, Detector
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -664,23 +667,108 @@ def draw_line_on_frame(
 # H.264 encoding via ffmpeg (best-effort)
 # ---------------------------------------------------------------------------
 
+def resolve_ffmpeg_executable() -> tuple[str | None, str]:
+    """Find ffmpeg on PATH, then use the imageio-ffmpeg bundled executable."""
+    executable = shutil.which("ffmpeg")
+    if executable:
+        return executable, "PATH"
+    try:
+        import imageio_ffmpeg
+
+        executable = imageio_ffmpeg.get_ffmpeg_exe()
+        if executable and Path(executable).is_file():
+            return executable, "imageio-ffmpeg"
+    except (ImportError, OSError, RuntimeError) as error:
+        logger.debug("Could not resolve bundled ffmpeg: %s", error)
+    return None, "unavailable"
+
+
+def ffmpeg_diagnostics() -> dict[str, str | bool | None]:
+    """Return local ffmpeg details for logs and support reports."""
+    executable, route = resolve_ffmpeg_executable()
+    diagnostics: dict[str, str | bool | None] = {
+        "path": executable,
+        "route": route,
+        "version": None,
+        "libx264": False,
+    }
+    if executable is None:
+        return diagnostics
+    try:
+        version = subprocess.run(
+            [executable, "-version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        diagnostics["version"] = (
+            version.stdout.splitlines()[0] if version.stdout else None
+        )
+        encoders = subprocess.run(
+            [executable, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        diagnostics["libx264"] = (
+            encoders.returncode == 0 and "libx264" in encoders.stdout
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        logger.warning("Could not inspect ffmpeg at %s: %s", executable, error)
+    return diagnostics
+
+
+def _pad_frame_even(frame: np.ndarray) -> np.ndarray:
+    """Pad only the right or bottom edge when a codec requires even dimensions."""
+    height, width = frame.shape[:2]
+    add_right, add_bottom = width % 2, height % 2
+    if not add_right and not add_bottom:
+        return frame
+    return cv2.copyMakeBorder(
+        frame,
+        0,
+        add_bottom,
+        0,
+        add_right,
+        cv2.BORDER_CONSTANT,
+        value=(0, 0, 0),
+    )
+
+
 def encode_h264(raw_path: Path, out_path: Path) -> bool:
-    """Re-encode ``raw_path`` to H.264 MP4 using ffmpeg.  Returns True on success."""
-    if shutil.which("ffmpeg") is None:
+    """Re-encode to browser-compatible H.264 MP4, preserving geometry by padding."""
+    executable, route = resolve_ffmpeg_executable()
+    if executable is None:
+        logger.warning("H.264 output unavailable: no ffmpeg executable found.")
         return False
+    out_path.unlink(missing_ok=True)
+    command = [
+        executable, "-y", "-i", str(raw_path),
+        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-an", str(out_path),
+    ]
     try:
         result = subprocess.run(
-            [
-                "ffmpeg", "-y", "-i", str(raw_path),
-                "-vcodec", "libx264", "-preset", "fast",
-                "-crf", "23", "-movflags", "+faststart",
-                "-an", str(out_path),
-            ],
-            capture_output=True, timeout=300,
+            command, capture_output=True, text=True, timeout=300, check=False,
         )
-        return result.returncode == 0 and out_path.stat().st_size > 0
-    except Exception:
+    except (OSError, subprocess.TimeoutExpired) as error:
+        logger.warning("H.264 transcode failed using %s: %s", route, error)
+        out_path.unlink(missing_ok=True)
         return False
+    if result.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+        logger.warning(
+            "H.264 transcode failed using %s (exit %s): %s",
+            route,
+            result.returncode,
+            (result.stderr or "").strip()[-4000:],
+        )
+        out_path.unlink(missing_ok=True)
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -811,7 +899,11 @@ def _run_counting_loop(
     raw_output = output_path.with_suffix(".raw.mp4")
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     output_width = width + live_panel.traffic_panel_width(width) if live_view else width
-    writer = cv2.VideoWriter(str(raw_output), fourcc, fps, (output_width, height))
+    output_width += output_width % 2
+    output_height = height + height % 2
+    writer = cv2.VideoWriter(
+        str(raw_output), fourcc, fps, (output_width, output_height)
+    )
     if not writer.isOpened():
         cap.release()
         raise VideoProcessingError(
@@ -1182,19 +1274,20 @@ def _run_counting_loop(
                     mask_plates=mask_plates,
                     burn_plates=burn_plates_into_video,
                 )
-                writer.write(composite)
+                writer.write(_pad_frame_even(composite))
                 if frame_callback is not None:
                     frame_callback(annotated.copy(), {
                         **panel_state,
                         "tracks": track_rows,
                         "feed": list(feed_events),
+                        "source_frame": frame.copy(),
                     })
             else:
                 _draw_frame(
                     frame, tracked, line_start, line_end, inbound, outbound,
                     inbound_label, outbound_label,
                 )
-                writer.write(frame)
+                writer.write(_pad_frame_even(frame))
             frames_processed += 1
 
             if progress_callback is not None:

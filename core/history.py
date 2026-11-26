@@ -159,6 +159,13 @@ def migrate(path: Path | None = None) -> int:
     except HistoryStoreError:
         raise
     except sqlite3.DatabaseError as error:
+        detail = str(error).casefold()
+        if "locked" in detail or "busy" in detail:
+            raise HistoryStoreError(
+                "The local history database is locked. Close other TrafficLens or "
+                "database users, wait a moment, then retry; counting can continue "
+                "without history."
+            ) from error
         raise HistoryStoreError(
             "The local history database is unavailable or corrupt. History was not saved; "
             "close other database users and check data/history.db."
@@ -388,7 +395,13 @@ def list_runs(
     """Return matching runs, newest first, with their result and reliability rows."""
     if path is None and config.DATABASE_URL:
         from . import postgres_history
-        return postgres_history.list_runs(input_filter=input_filter, model_filter=model_filter)
+        try:
+            return postgres_history.list_runs(
+                input_filter=input_filter,
+                model_filter=model_filter,
+            )
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError(str(error)) from error
     path = _database_path(path)
     try:
         migrate(path)
@@ -418,7 +431,10 @@ def get_run(run_id: str, path: Path | None = None) -> dict[str, Any] | None:
     """Load a run and its models, signals, and correction history."""
     if path is None and config.DATABASE_URL:
         from . import postgres_history
-        return postgres_history.get_run(run_id)
+        try:
+            return postgres_history.get_run(run_id)
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError(str(error)) from error
     path = _database_path(path)
     rows = list_runs(path)
     run = next((row for row in rows if row["id"] == run_id), None)
@@ -478,7 +494,10 @@ def export_rows(path: Path | None = None) -> list[dict[str, Any]]:
     """Flatten the run/model history into CSV-ready rows."""
     if path is None and config.DATABASE_URL:
         from . import postgres_history
-        return postgres_history.export_rows()
+        try:
+            return postgres_history.export_rows()
+        except postgres_history.PostgresHistoryError as error:
+            raise HistoryStoreError(str(error)) from error
     path = _database_path(path)
     try:
         migrate(path)

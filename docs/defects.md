@@ -54,3 +54,42 @@ No model setting, detection result, label, or cached detection was changed.
 *All three defects were reproduced on the development machine, fixed minimally, and verified
 to pass in the full 407-test suite with 0 failures. No detection logic, label file, or
 cached result was modified.*
+
+---
+
+## DEF-004 — 1-pixel images reached decode/count paths without a safe size check
+
+| Field | Detail |
+|---|---|
+| **ID** | DEF-004 |
+| **Input** | A valid encoded image with one-pixel width or height. |
+| **Expected** | Reject it before counting and explain that a larger still image is required. |
+| **Actual** | A 1×1 image could pass decoding and reach model and annotation code that assumes usable dimensions. |
+| **Fix** | Added an image-dimension validation after decode: width and height must both be at least 2 pixels. Oversized dimensions and pixel totals now return a resize instruction. |
+| **Test** | `tests/test_image_cases.py::test_one_pixel_image_is_rejected_with_actionable_message` and `tests/test_image_cases.py::test_oversized_dimensions_are_rejected_with_actionable_message` |
+
+---
+
+## DEF-005 — Animated WebP could be treated as a still image
+
+| Field | Detail |
+|---|---|
+| **ID** | DEF-005 |
+| **Input** | An animated WebP upload. |
+| **Expected** | Reject the animation and tell the user to export a still frame or choose a supported still format. |
+| **Actual** | WebP is an accepted image extension, and the decoder could use only a frame from an animated file. |
+| **Fix** | Added Pillow frame-count inspection during still-image decode. Multi-frame files raise an actionable still-image-only error. |
+| **Test** | `tests/test_image_cases.py::test_animated_webp_is_rejected_with_actionable_message` |
+
+---
+
+## DEF-006 — Locked history database appeared as a generic corruption problem
+
+| Field | Detail |
+|---|---|
+| **ID** | DEF-006 |
+| **Input** | An exclusive SQLite lock held by another connection while history is opened. |
+| **Expected** | Explain that history is locked, identify the remedy, and allow counting to continue. |
+| **Actual** | The lock could be reported generically as database corruption or unavailability. |
+| **Fix** | Detect SQLite locked/busy errors in history migration and return a specific close-user-and-retry message. Existing counting paths continue without blocking history. |
+| **Test** | `tests/test_defects.py::test_locked_history_database_returns_clear_error_without_blocking_counting` |

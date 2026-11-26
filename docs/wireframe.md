@@ -14,17 +14,22 @@ purple, motorcycle green, rickshaw amber, and other gray, with the class name al
 shown. The sidebar is collapsed initially and holds shared controls for the non-Video
 tabs. Styles are loaded once from `app/ui/theme.css` through `app/ui/theme.py`.
 
+The page header contains only the TrafficLens name and an About link. Project status is
+not repeated in tab headers or footers. Evaluation details remain on the Evaluation tab;
+known limitations, privacy, licences and credits live in the About dialog.
+Video uses one 16:9, 4:3 or 21:9 stage, preserving source aspect ratio with dark bars.
+The right panel shares the stage row; at narrow widths it moves below the stage.
+
 ## Overall frame
 
 ```text
 +------------------------------------------------------------------------------------+
-| TrafficLens                                                                          |
-| Vehicle counting from a single image, with honest limits.                            |
+| TrafficLens                                                        [About]           |
 +---------------------+----------------------------------------------------------------+
 | SIDEBAR (collapsed) |  [ Image ] [ Video ] [ Reliability ] [ Evaluation ] [ History ] |
 |                     +----------------------------------------------------------------+
 | Global settings     |                                                                 |
-|  [ Upload image  ]  |                   SELECTED TAB CONTENT                          |
+|                     |                   SELECTED TAB CONTENT                          |
 |                     |                                                                 |
 | Classes to count    |                                                                 |
 |  [x] car            |                                                                 |
@@ -34,11 +39,6 @@ tabs. Styles are loaded once from `app/ui/theme.css` through `app/ui/theme.py`.
 |                     |                                                                 |
 | Confidence [0.25]   |                                                                 |
 |                     |                                                                 |
-| Model: YOLOv8n      |                                                                 |
-|                     |                                                                 |
-| (o) Sliced inference|  (toggles the Reliability tab between full-frame and tiled)    |
-|                     |                                                                 |
-| [ Limitations v ]   |                                                                 |
 +---------------------+----------------------------------------------------------------+
 ```
 
@@ -46,18 +46,15 @@ tabs. Styles are loaded once from `app/ui/theme.css` through `app/ui/theme.py`.
 
 | Control | Behaviour |
 | --- | --- |
-| Upload image | Accepts JPG, JPEG, PNG, WEBP up to 15 MB. Invalid inputs raise a clear message in the Image and Reliability tabs. |
 | Classes to count | Multiselect of car, motorcycle, bus, truck. All four selected by default. |
 | Confidence | Slider from 0.05 to 0.95, default 0.25, step 0.05. Does not reload the model. |
-| Model indicator | Static label showing YOLOv8n, the Image tab detector. The Reliability tab compares all registry models. |
-| Sliced inference | Toggle, off by default. When on, the Reliability tab runs each model inside the tiled wrapper. No effect on the Image tab. |
-| Limitations | Persistent expander listing the honest caveats. |
+| Other controls | Image upload and plate settings live on Image; sliced inference lives on Reliability; Video controls live on Video. |
 
 ## Image tab (live)
 
-The screen presents the original and annotated image, detection metrics, detections
-table, and a traffic/plate summary. The existing sidebar supplies the image upload and
-shared class and confidence controls; the upload empty state points the user there.
+The screen presents the image uploader, image plate controls, original and annotated
+image, detection metrics, detections table, and a traffic/plate summary. Shared class
+and confidence controls remain in the sidebar.
 
 ```text
 +--------------------------------- 70% ----------------+ +-- 30% --+
@@ -77,26 +74,26 @@ shared class and confidence controls; the upload empty state points the user the
 ## Reliability tab (live)
 
 Compares the enabled default-pipeline models against each other on the uploaded image. The
-current pipeline contains YOLOv8n and YOLOv8s. Every figure is
-labelled "measured from the models" and carries no verdict about correctness.
+current pipeline contains YOLOv8n and YOLOv8s. Range, agreement, and review indicators
+carry a small Experimental label with the validation caveat in a tooltip.
 
 ```text
 +-----------------------------------------------------------------------------+
-| banner: numbers are measured between the models, not against real traffic   |
-| caption: confidence, mode (standard or sliced), enabled model count, classes|
+| Upload comparison image · Sliced inference · confidence · classes           |
 |                                                                             |
 | Per model counts (measured from the models)                                 |
 | +-------------------------------------------------------------------------+ |
 | | Model | Total | car | motorcycle | bus | truck                          | |
 | +-------------------------------------------------------------------------+ |
-| [Lowest model total] [Highest model total] [Count range]        metrics    |
+| [Lowest model total] [Highest model total] [Count range] Experimental     |
 |                                                                             |
 | Model agreement (measured from the models)                                  |
 | +-------------------------------------------------------------------------+ |
 | | Pair | Relation | Count disagreement | Box agreement                     | |
 | +-------------------------------------------------------------------------+ |
 | [Within: count disagreement] [Within: box agreement]                        |
-| [Cross: not available (single family)]                              metrics|
+| [Cross: Not available] Experimental                                   |
+| [Needs review: Not available] Experimental                             |
 +-----------------------------------------------------------------------------+
 ```
 
@@ -105,7 +102,7 @@ labelled "measured from the models" and carries no verdict about correctness.
   class-aware IoU matching at 0.5. Definitions live in `docs/metrics.md`.
 * Needs-review inputs are limited to within-family agreement and image/detection features.
   Cross-family agreement is undefined, not zero; H2 is not testable with the current models.
-* The sidebar Sliced inference toggle reruns every model in tiled mode; the tables and
+* The Sliced inference toggle on this tab reruns every model in tiled mode; the tables and
   metrics keep the same shape.
 
 ## Evaluation tab (live when the benchmark has been run)
@@ -137,28 +134,25 @@ accepts responsibility via an in-tab notice.
 +--------------------------------------------------------------------------------------+
 | VIDEO CONTROLS                                                                        |
 | [Upload video] [Sample clips ▾] [Start] [Stop] [Clear]                             |
-| [Counting line placement · direction labels] [Quality ▾] [Options ▾]                |
-|   Options: classes · rickshaw-aware · read plates · plate boxes · trails · export    |
-|   time range · frame stride · include plate text in exports · burn plates into video |
+| [Quality ▾] [Options ▾: Frame ratio · classes · rickshaw-aware · plates · mask]    |
+|   Options: plate frames · trails · time range · frame stride · export choices         |
+| [Counting line placement · direction labels]                                        |
 |                                                                                      |
-|  Video results are a demonstration, not an evaluation.                              |
 |  Your video is processed on this computer and is not kept after processing.          |
 |  [resolution · frame rate · frame count · duration]                                  |
-|  [first frame preview with live counting-line overlay and direction labels]          |
-|  [Run view check: detections on 3 sample frames]                                     |
+|  [one state: uploaded preview · live annotated frames · processed result]             |
 |                                                                                      |
 |  +-------------------------------- VIDEO (68%) --------------------+ + PANEL (32%) + |
-|  | colored boxes · track IDs · short trails · line/arrows · readout | |Mask plates  | |
-|  | live video / rendered composite                                 | |Vehicles     | |
+|  | colored boxes · track IDs · short trails · line/arrows · readout | |Traffic      | |
+|  | fixed-ratio fitted stage                                         | |Vehicles     | |
 |  |                                                                  | |passed + split| |
 |  |                                                                  | |Counts/type   | |
 |  |                                                                  | |Latest vehicle| |
 |  |                                                                  | |zoomed plate  | |
 |  |                                                                  | |Recent list   | |
 |  +------------------------------------------------------------------+ |(scroll only) | |
-|  Start / Stop / Clear     progress · frames/s · estimated time       +--------------+ |
-|  Render presentation video · Download composite / CSV / JSON                         |
-|  Live demonstration; counts depend on detector, angle, and tracker. Not an evaluation.|
+|  Start / Stop / Clear · progress                    Download video / CSV / JSON       |
+|  Render presentation video                                                              |
 +--------------------------------------------------------------------------------------+
 ```
 
@@ -172,8 +166,10 @@ accepts responsibility via an in-tab notice.
 * Plate reading defaults on in Video when both local models are present. The screen is
   full-text by default; **Mask plates** applies immediately to the panel and must be used
   for any recording. Both plate export options remain off by default.
-* **Render presentation video** uses the source frame rate. H.264 is selected through
-  ffmpeg when available; otherwise the app reports its mp4v fallback.
+* The screen has one active stage. On playback fallback it uses a capped temporary JPEG
+  replay with Play/Pause and a position slider; the encoded file is offered only for
+  download. Temporary files are cleaned on Clear and when a new source is selected.
+* **Render presentation video** uses the selected stage ratio and source frame rate.
 * The result is cached by content hash, settings hash, line, selected range, and export
   options so reruns and downloads do not repeat inference.
 * "Partial" is appended to the success message when the Stop button was used.
@@ -191,7 +187,6 @@ written to `LABELS.csv`, and never used to change a model or setting.
 
 ```text
 +--------------------------------------------------------------------------+
-| Pilot, Dhaka imagery; human pass consistency; fine-tuned pilot and overlap|
 | +--------------------------- 60% ----------------+ +----- 40% ----------+|
 | | Run table, filters, details, export, clear     | | Review queue card  ||
 | |                                               | | image + count form ||
@@ -199,6 +194,7 @@ written to `LABELS.csv`, and never used to change a model or setting.
 +--------------------------------------------------------------------------+
 ```
 
-On narrow screens the two-column layouts collapse to one column and the right-side
-panel moves below the primary content. Keyboard focus is outlined in amber; controls
-retain visible labels and minimum touch-target sizing.
+On narrow screens the two-column layouts collapse to one column and the Video panel
+moves below the stage. Keyboard focus is outlined in amber; controls retain visible
+labels and minimum touch-target sizing. Project evaluation and limitation details remain
+in these documents and on the Evaluation/About surfaces, not in the task workflow panels.

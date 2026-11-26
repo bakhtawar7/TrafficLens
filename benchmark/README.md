@@ -4,9 +4,9 @@ This directory contains the metadata for a pilot annotation set of 75 Dhaka stre
 images drawn from the Dhaka-AI annotated dataset. It is **not** a production benchmark
 and must be treated as a pilot annotation set with the limitations described below.
 
-No image files are included. Images are stored in `data/testset/images/` and are
-excluded from the benchmark package; use `benchmark/verify.py` to check their
-SHA-256 checksums.
+No image files are included. The package contains metadata, annotations, the protocol,
+and reproducibility materials only. `benchmark/verify.py` checks the package checksums
+and confirms that no image files are present.
 
 ---
 
@@ -34,34 +34,39 @@ Images were drawn from the Dhaka-AI annotated archive using a three-stage pipeli
    sparse, distant) using quartile cut-offs computed from the cleaned pool and frozen
    before any sampling. Cut-offs are stored in `configs/tag_cutoffs.json` and are never
    recomputed after the first run.
-3. **Build** (`scripts/build_testset.py`): seeded stratified draw targeting 75 images
-   total, at most 3 (later 5) per apparent scene, at least 8 per condition tag, and at
-   least 15 carrying a rickshaw or CNG annotation.
+3. **Build and expand** (`scripts/build_testset.py`, then
+   `scripts/expand_testset.py`): preserve the seeded 45-item base selection, then append
+   items to reach 75 total (65 evaluation and 10 development). The expansion uses a
+   per-scene cap selected from 3, 4, or 5, at least 8 images per condition tag, and a
+   target of at least 15 images carrying a rickshaw or CNG annotation.
 
 **Seed**: 20261028. Stored in `configs/testset_plan.json` and `core/config.py`.
 
-The original target was 60 images under a 3-per-scene cap; that target was not reachable
-for this archive. The set was expanded to 75 images under a 5-per-scene cap
-(`scripts/expand_testset.py`), giving 65 evaluation and 10 development images. The
-shortfall from the 100-image target is documented and not padded.
+The 75-item selection uses a 5-per-scene cap. The seeded build is append-only: the base
+items and the 10 development items are preserved in the expansion. No model detection
+enters any selection decision.
 
-The build is append-only: the original 10 development images and the first 45 items are
-preserved verbatim in the expansion. No model detection enters any selection decision.
+`image_ids.csv` records the source archive filename and source split for each selected
+image. Those names were matched to the local source inventory by the selected image's
+perceptual hash; no image bytes are included in this package.
 
-To rebuild the test set from a local copy of the archive, run::
+To rebuild the test set from a local copy of the archive, run:
 
-    python benchmark/rebuild_testset.py --source /path/to/archive
+    python benchmark/rebuild_testset.py --source "<dataset directory>"
 
-Then verify SHA-256 checksums::
+The script runs the clean, tag, base-build, and expansion stages using the recorded
+seed and selection constraints. Rebuilt images go to the project's test-set directory,
+not this image-free package. Then verify the rebuilt set and release:
 
+    python scripts/check_testset.py
     python benchmark/verify.py
 
 ---
 
 ## Labelling procedure
 
-Vehicle counts were assigned by one main labeller following the protocol in
-`docs/labelling_protocol.md`. The key rules are:
+Vehicle counts were assigned by one main labeller following the released
+`labelling_protocol.md`. The key rules are:
 
 * Seven categories: car, bus, truck, motorcycle, rickshaw, loader_rickshaw, other.
 * Count vehicles as objects, not occupants. Partially visible vehicles are counted when
@@ -74,10 +79,7 @@ Vehicle counts were assigned by one main labeller following the protocol in
 * The pretrained COCO detectors have no rickshaw class. Rickshaws are labelled as ground
   truth for evaluation purposes.
 
-The blind labelling app (`scripts/label_app.py`) was used for all labelling passes. It
-shows the image with no model detections, requires explicit confirmation before
-overwriting a saved row, and takes a timestamped backup on each session. This prevents
-model outputs from influencing the human count.
+The images were counted without model detections visible to the labeller.
 
 ---
 
@@ -101,10 +103,10 @@ is computed by `core/evaluation.py`.
 
 ## Class mapping
 
-The mapping from Dhaka-AI dataset category names to TrafficLens project categories is
-in `benchmark/class_mapping.json` (a copy of `configs/class_mapping.json`). The same
-file is used by `core/dataset.py` for all annotation-based counts. Category decisions
-are recorded with reasoning; the mapping was not changed after the first labelling pass.
+The mapping from source dataset category names to TrafficLens categories is in
+`benchmark/class_mapping.json`. It records the existing annotation mapping; it does not
+change detector labels or settings. Unlisted source labels use the project's `other`
+fallback.
 
 A note on COCO pretrained detectors: the pretrained models map COCO class 2 → car,
 class 3 → motorcycle, class 5 → bus, and class 7 → truck. They have no rickshaw or
@@ -118,12 +120,16 @@ trained on a user-supplied archive; it is evaluated separately.
 | File | Description |
 |---|---|
 | `README.md` | This datasheet |
-| `image_ids.csv` | 75 image identifiers with dataset filename, split, scene, condition tags, development/evaluation role, and second-pass status |
-| `audited_counts.csv` | Human-labelled counts (pass 1 and pass 2 where available), sourced from `data/testset/LABELS.csv` |
-| `class_mapping.json` | Mapping from Dhaka-AI category names to TrafficLens categories |
-| `checksums.json` | SHA-256 of every image file in `data/testset/images/` |
+| `image_ids.csv` | Item IDs, original dataset filenames and source split names, conditions, scenes, set role, second-pass status, and fine-tuning overlap |
+| `audited_counts.csv` | Human-entered pass 1 and pass 2 counts and notes; blank values indicate no label |
+| `class_mapping.json` | Existing annotation label mapping, without local paths or source-archive totals |
+| `labelling_protocol.md` | Standalone copy of the counting rules used for this pilot |
+| `checksums.json` | SHA-256 for each released file except the manifest itself |
 | `rebuild_testset.py` | Script to rebuild the test set from the original archive |
-| `verify.py` | Checks package integrity: no image files, checksums, coverage, count validity |
+| `verify.py` | Verifies checksums, metadata consistency, and absence of images |
+
+The checksum manifest covers every file in this directory except `checksums.json`, whose
+own hash cannot be embedded in itself.
 
 ---
 
@@ -139,6 +145,9 @@ trained on a user-supplied archive; it is evaluated separately.
 * **Pilot annotation**: counts for the development subset were used for tuning decisions
   (`configs/final_settings.json`). Development images are excluded from every reported
   evaluation statistic.
+* **Fine-tuning overlap**: the contamination check found overlap for 49 of the 75
+  selected items. The fine-tuned model's results exclude 43 overlapping evaluation
+  images and 6 overlapping development images.
 * **Unverified licence**: the Dhaka-AI dataset licence is listed inconsistently across
   mirrors. One mirror records CC0 1.0; another records GNU GPL 2.0. The licence must be
   confirmed at the original source before the benchmark is used in any publication or
@@ -150,12 +159,16 @@ trained on a user-supplied archive; it is evaluated separately.
 
 ## Source dataset citation
 
-Dhaka-AI annotated dataset:
-> Dhaka AI Lab (2020). *Dhaka-AI: Vehicle detection and classification in Dhaka traffic*.
-> Dataset supplied by operator; hosted at Roboflow Universe and other mirrors.
-> Licence: **listed inconsistently across mirrors (CC0 1.0 on one page, GNU GPL 2.0 on
-> another); must be confirmed at the original source before use**.
-> Downloaded from operator-supplied archive.zip; original URL not recorded.
+Dhaka-AI annotated dataset. The archive was supplied for this project; its original
+creator, publication date, canonical URL, and formal citation were not included with the
+archive and must be confirmed at the original source before publication.
+
+Suggested citation record to complete after source confirmation: *Dhaka-AI annotated
+dataset* [original creator, publication date, canonical title, and source URL to verify].
+
+The dataset licence is listed inconsistently across mirrors: CC0 1.0 on one page and
+GNU GPL 2.0 on another. The correct licence must be confirmed at the original source.
+The original URL is not recorded in the supplied materials.
 
 COCO pretrained model weights: Ultralytics YOLOv8 and RT-DETR are trained on
 Microsoft COCO 2017 (CC BY 4.0). See `https://cocodataset.org` for the licence.
@@ -164,8 +177,4 @@ Microsoft COCO 2017 (CC BY 4.0). See `https://cocodataset.org` for the licence.
 
 ## Licence for these annotations
 
-**[PLACEHOLDER — confirm before publication]**
-
-The labelling work in this project is currently unlicensed pending confirmation of the
-source dataset licence. Until the source licence is resolved, the annotations in
-`benchmark/audited_counts.csv` and `data/testset/LABELS.csv` may not be redistributed.
+**[PLACEHOLDER — choose and confirm a licence for these annotations before redistribution.]**

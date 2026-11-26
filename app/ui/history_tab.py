@@ -217,12 +217,6 @@ def _render_correction_summary() -> None:
 def _render_review_queue() -> None:
     st.markdown("#### Blind review queue")
     st.caption(
-        "Queue results are a pilot on Dhaka imagery. References are human counts with "
-        "mean absolute pass difference 1.62 vehicles per image (95% scene interval "
-        "0.67–2.46; 13 paired images, 7 scenes). The optional fine-tuned model remains "
-        "separate, with its own evaluation and contamination exclusions."
-    )
-    st.info(
         "Corrections are user-reported counts. They are never written to LABELS.csv and "
         "never used to change a model or setting. Stored filenames are visible to the "
         "local user; images must be uploaded again for review."
@@ -365,22 +359,12 @@ def _render_review_queue() -> None:
 def render() -> None:
     """Render run history and the blind human review loop."""
     st.markdown("### History and review")
-    components.banner(
-        "Results are a pilot on Dhaka imagery. Reference counts are human counts; "
-        "consistency is summarized as a mean absolute pass difference of 1.62 vehicles "
-        "(95% scene interval 0.67–2.46; 13 paired images, 7 scenes). The optional "
-        "fine-tuned model is separate, with its own evaluation and contamination status.",
-        "warning",
-    )
     st.caption(
-        "Local history stores uploaded filenames, image hashes, settings hashes, counts, "
-        "and reliability metadata. Image bytes are never stored."
+        "Local history stores uploaded filenames and run metadata. "
+        "Image bytes are never stored."
     )
     st.caption(f"Database file: `{config.HISTORY_DB.name}`")
-    browse_col, review_col = st.columns([0.6, 0.4])
-    with browse_col:
-        with st.container(border=True):
-            _render_history_browser()
-    with review_col:
-        with st.container(border=True):
-            _render_review_queue()
+    with st.container(border=True):
+        _render_history_browser()
+    with st.container(border=True):
+        _render_review_queue()

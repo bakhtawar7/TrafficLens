@@ -59,7 +59,10 @@ def test_finetuned_evaluator_writes_separate_outputs_and_preserves_base_columns(
 
     assert output != config.EVALUATION_TABLE_CSV
     assert evaluation.TABLE_COLUMNS is original_columns
-    assert tuple(evaluation.TABLE_COLUMNS[:10]) == (
+    assert tuple(evaluation.TABLE_COLUMNS[:5]) == (
         "Item", "Condition", "Ground Truth", "YOLOv8n", "YOLOv8s",
-        "RT-DETR-L", "Sliced Count", "Count Range", "Agreement", "Actual Error",
     )
+    assert "Sliced Count" in evaluation.TABLE_COLUMNS
+    assert "Count Range" in evaluation.TABLE_COLUMNS
+    assert "Agreement" in evaluation.TABLE_COLUMNS
+    assert "Actual Error" in evaluation.TABLE_COLUMNS

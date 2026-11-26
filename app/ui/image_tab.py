@@ -24,7 +24,8 @@ from core.video_counting import (
     reconcile_rickshaw_detections,
 )
 
-from . import components
+from . import components, copy as ui_copy
+from . import density as density_view
 
 
 @st.cache_resource(show_spinner="Loading the local plate reader on first use")
@@ -38,8 +39,8 @@ def _to_rgb(image_bgr):
 
 
 def _render_metrics(result: CountResult) -> None:
-    """Show the total, per class counts, and inference time as metric tiles."""
-    columns = st.columns(len(result.selected_classes) + 2)
+    """Show the total and per class counts as metric tiles."""
+    columns = st.columns(len(result.selected_classes) + 1)
     with columns[0]:
         components.stat_card("Total vehicles", result.total_count)
     for index, class_name in enumerate(result.selected_classes, start=1):
@@ -49,8 +50,6 @@ def _render_metrics(result: CountResult) -> None:
                 result.counts_by_class[class_name],
                 metric_label=class_name.capitalize(),
             )
-    with columns[-1]:
-        components.stat_card("Inference (ms)", f"{result.inference_ms:.0f}")
 
 
 def _render_table(result: CountResult) -> None:
@@ -148,8 +147,7 @@ def _render_static_traffic_panel(
     with st.container(border=True):
         st.markdown("#### Traffic panel")
         st.caption(
-            "Static image detections for review; direction and crossings are not "
-            "available from a still image. These detections are not an evaluation."
+            "Static image detections for review."
         )
         components.stat_card("Vehicles detected", sum(counts.values()))
         if plate_reader is not None:
@@ -339,49 +337,19 @@ def _build_density_heatmap(image_bgr: np.ndarray, detections) -> np.ndarray:
     visualisation only: it shows where detected boxes concentrate, not ground-truth
     vehicle density or any validated spatial statistic.
     """
-    h, w = image_bgr.shape[:2]
-    heat = np.zeros((h, w), dtype=np.float32)
-    for d in detections:
-        x0, y0, x1, y1 = d.xyxy
-        x0, y0, x1, y1 = int(max(0, x0)), int(max(0, y0)), int(min(w, x1)), int(min(h, y1))
-        if x1 <= x0 or y1 <= y0:
-            continue
-        bw, bh = x1 - x0, y1 - y0
-        # Gaussian blob centred on the box; sigma scales with the smaller box dimension.
-        sigma_x = max(bw / 4.0, 1.0)
-        sigma_y = max(bh / 4.0, 1.0)
-        cx = (x0 + x1) / 2.0
-        cy = (y0 + y1) / 2.0
-        xs = np.arange(w, dtype=np.float32)
-        ys = np.arange(h, dtype=np.float32)
-        gx = np.exp(-((xs - cx) ** 2) / (2 * sigma_x ** 2))
-        gy = np.exp(-((ys - cy) ** 2) / (2 * sigma_y ** 2))
-        heat += np.outer(gy, gx)
-
-    if heat.max() > 0:
-        heat = (heat / heat.max() * 255).astype(np.uint8)
-    else:
-        heat = heat.astype(np.uint8)
-
-    coloured = cv2.applyColorMap(heat, cv2.COLORMAP_JET)
-    blended = cv2.addWeighted(image_bgr, 0.60, coloured, 0.40, 0)
-    return blended
+    return density_view.density_from_boxes(
+        image_bgr, (d.xyxy for d in detections)
+    )
 
 
 def _render_density_heatmap(image_bgr: np.ndarray, result: CountResult) -> None:
-    """Render the detection density heatmap expander in the Image tab."""
-    with st.expander("Detection density heatmap (descriptive visualisation)"):
-        st.caption(
-            "Descriptive visualisation, not a measurement. The colour overlay shows "
-            "where detected bounding boxes concentrate in this image; it is not a "
-            "calibrated density or a ground-truth spatial analysis. Colour scale: "
-            "blue (low) → green → yellow → red (high)."
-        )
-        if result.detections:
-            heatmap = _build_density_heatmap(image_bgr, result.detections)
-            st.image(_to_rgb(heatmap), width="stretch")
-        else:
-            st.info("No detections to visualise; the heatmap is empty.")
+    """Render the optional image density visualization."""
+    st.caption(ui_copy.IMAGE_DENSITY_NOTE)
+    if result.detections:
+        heatmap = _build_density_heatmap(image_bgr, result.detections)
+        st.image(_to_rgb(heatmap), width="stretch")
+    else:
+        st.info("No detections to visualise; the heatmap is empty.")
 
 
 def _build_html_report(
@@ -391,42 +359,61 @@ def _build_html_report(
     result: CountResult,
     reliability: dict | None,
     rickshaw_mode: bool,
-    finetuned_status: str,
     timestamp_utc: str,
+    *,
+    results: list[CountResult] | None = None,
+    settings_hashes: dict[str, str] | None = None,
 ) -> str:
-    """Build a self-contained HTML summary for one run.
-
-    The report lists filename and hash, settings hashes, per-model counts,
-    count range, agreement, flag and validation status, rickshaw mode and
-    contamination note, limitations, and timestamp. No count is expressed as
-    a percentage; no accuracy claim is made.
-    """
+    """Build a self-contained run summary without plate or evaluation data."""
     def esc(value: object) -> str:
         return html.escape(str(value) if value is not None else "not available")
 
-    rows_html = ""
+    model_results = results or [result]
+    classes = list(dict.fromkeys(
+        name for model_result in model_results
+        for name in model_result.selected_classes
+    ))
+    model_rows = "".join(
+        "<tr><td>" + esc(model_result.model_name) + "</td>"
+        + "".join(
+            f"<td>{esc(model_result.counts_by_class.get(name, 0))}</td>"
+            for name in classes
+        )
+        + f"<td>{esc(model_result.total_count)}</td></tr>"
+        for model_result in model_results
+    )
+    class_headers = "".join(f"<th>{esc(name)}</th>" for name in classes)
+    if not model_rows:
+        model_rows = '<tr><td colspan="2">No model counts available</td></tr>'
+
+    hash_rows = "".join(
+        f"<tr><td>{esc(label)}</td><td>{esc(value)}</td></tr>"
+        for label, value in (settings_hashes or {"Settings": settings_hash}).items()
+    )
     if reliability:
         low = reliability.get("count_range_min")
         high = reliability.get("count_range_max")
-        range_str = f"{low}–{high}" if low is not None and high is not None else "not available"
+        range_str = (
+            f"{low}–{high}"
+            if low is not None and high is not None
+            else "Not available for this run"
+        )
         agreement_count = reliability.get("agreement_count")
         agreement_box = reliability.get("agreement_box")
         flag = reliability.get("flag_status", "not available")
-        predicted_error = reliability.get("predicted_error")
     else:
-        range_str = "not available"
-        agreement_count = None
-        agreement_box = None
-        flag = "not available"
-        predicted_error = None
-
-    classes_str = ", ".join(result.selected_classes) if result.selected_classes else "not available"
-    model_rows = f"""
-        <tr><td>Model</td><td>{esc(result.model_name)}</td></tr>
-        <tr><td>Total count (selected classes)</td><td>{esc(result.total_count)}</td></tr>
-        <tr><td>Counts by class</td><td>{esc(result.counts_by_class)}</td></tr>
-        <tr><td>Inference time (ms)</td><td>{esc(f'{result.inference_ms:.1f}')}</td></tr>
-    """
+        model_counts = [
+            model_result.total_count
+            for model_result in model_results
+            if "fine-tuned" not in model_result.model_name.casefold()
+        ]
+        if len(model_counts) > 1:
+            range_str = f"{min(model_counts)}–{max(model_counts)}"
+        else:
+            range_str = "Not available for this run"
+        agreement_count = "Not available for this run"
+        agreement_box = "Not available for this run"
+        flag = "Not available for this run"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -434,85 +421,60 @@ def _build_html_report(
 <meta charset="utf-8">
 <title>TrafficLens run summary — {esc(input_filename)}</title>
 <style>
-  body {{ font-family: sans-serif; max-width: 760px; margin: 2em auto; color: #222; }}
+  body {{ font-family: sans-serif; max-width: 760px; margin: 2em auto; color: #222;
+          padding: 0 1em; }}
   h1 {{ font-size: 1.3em; border-bottom: 1px solid #ccc; padding-bottom: .4em; }}
   h2 {{ font-size: 1.05em; margin-top: 1.4em; color: #444; }}
-  table {{ border-collapse: collapse; width: 100%; margin-bottom: 1em; }}
-  td {{ border: 1px solid #ccc; padding: .35em .6em; vertical-align: top; }}
-  td:first-child {{ font-weight: bold; width: 46%; background: #f7f7f7; }}
-  .caveat {{ background: #fff8e1; border: 1px solid #ffe082; padding: .6em 1em;
-             border-radius: 4px; font-size: .9em; margin: 1em 0; }}
-  footer {{ font-size: .8em; color: #888; margin-top: 2em; border-top: 1px solid #eee;
+  table {{ border-collapse: collapse; width: 100%; margin-bottom: 1em; table-layout: fixed; }}
+  td, th {{ border: 1px solid #ccc; padding: .35em .6em; vertical-align: top;
+            overflow-wrap: anywhere; }}
+  td:first-child {{ font-weight: bold; background: #f7f7f7; }}
+  .experimental {{ font-size: .8em; color: #555; }}
+  footer {{ font-size: .8em; color: #666; margin-top: 2em; border-top: 1px solid #eee;
             padding-top: .6em; }}
 </style>
 </head>
 <body>
 <h1>TrafficLens run summary</h1>
-<div class="caveat">
-Results are a pilot on Dhaka imagery. Reference counts are human counts;
-human pass consistency is a mean absolute total-count difference of 1.62 vehicles
-over 13 paired images in 7 scenes (95% scene-bootstrap interval 0.67 to 2.46 vehicles).
-The optional fine-tuned mode is a separate model with its own evaluation and
-contamination status. No count in this report is a percentage of ground truth or
-an accuracy figure. Reliability signals have not been validated against ground truth
-in a pre-registered test.
-</div>
-
-<h2>Image provenance</h2>
+<h2>Run</h2>
 <table>
   <tr><td>Filename (as uploaded)</td><td>{esc(input_filename)}</td></tr>
-  <tr><td>SHA-256 (image bytes)</td><td>{esc(image_hash)}</td></tr>
+  <tr><td>Content SHA-256</td><td>{esc(image_hash)}</td></tr>
   <tr><td>Timestamp (UTC)</td><td>{esc(timestamp_utc)}</td></tr>
-  <tr><td>Image dimensions (px)</td><td>{esc(result.image_width)} × {esc(result.image_height)}</td></tr>
 </table>
 
 <h2>Settings provenance</h2>
 <table>
-  <tr><td>Settings SHA-256</td><td>{esc(settings_hash)}</td></tr>
-  <tr><td>Selected classes</td><td>{esc(classes_str)}</td></tr>
-  <tr><td>Confidence threshold</td><td>{esc(result.confidence_threshold if hasattr(result, 'confidence_threshold') else 'see settings hash')}</td></tr>
-  <tr><td>Rickshaw-aware mode</td><td>{"On — separate one-class pilot model" if rickshaw_mode else "Off — pretrained models only"}</td></tr>
+  {hash_rows}
+  <tr><td>Rickshaw mode</td><td>{"On" if rickshaw_mode else "Off"}</td></tr>
 </table>
 
-<h2>Detection result</h2>
+<h2>Counts</h2>
 <table>
-  {model_rows}
+  <thead><tr><th>Model</th>{class_headers}<th>Total</th></tr></thead>
+  <tbody>{model_rows}</tbody>
 </table>
 
-<h2>Reliability signals</h2>
+<h2>Comparison signals</h2>
 <table>
-  <tr><td>Count range (min–max across models)</td><td>{esc(range_str)}</td></tr>
-  <tr><td>Count agreement score</td><td>{esc(agreement_count)}</td></tr>
-  <tr><td>Box agreement score (IoU 0.5)</td><td>{esc(agreement_box)}</td></tr>
-  <tr><td>Flag status</td><td>{esc(flag)}</td></tr>
-  <tr><td>Predicted error</td><td>{esc(predicted_error)}</td></tr>
-  <tr><td>Validation status</td><td>Not yet validated against ground truth in a pre-registered test.</td></tr>
+  <tr><td>Count range <span class="experimental">Experimental</span></td><td>{esc(range_str)}</td></tr>
+  <tr><td>Count agreement <span class="experimental">Experimental</span></td><td>{esc(agreement_count)}</td></tr>
+  <tr><td>Box agreement <span class="experimental">Experimental</span></td><td>{esc(agreement_box)}</td></tr>
+  <tr><td>Flag <span class="experimental">Experimental</span></td><td>{esc(flag)}</td></tr>
 </table>
 
-<h2>Fine-tuned model status</h2>
-<table>
-  <tr><td>Mode</td><td>{"Active (see detections above)" if rickshaw_mode else "Not used for this run"}</td></tr>
-  <tr><td>Status</td><td>{esc(finetuned_status)}</td></tr>
-</table>
-
-<h2>Limitations</h2>
+<h2 id="limitations">Limits</h2>
 <ul>
   <li>Occlusion and overlap between vehicles can cause undercounting.</li>
   <li>Night scenes and glare degrade detection quality.</li>
   <li>Small and distant vehicles are frequently missed.</li>
-  <li>The pretrained COCO detectors have no rickshaw class and may miss or mislabel
-      local vehicle types.</li>
-  <li>The optional one-class fine-tuned rickshaw pilot is separate, cannot detect other
-      categories, and is not a validated replacement for pretrained counts.</li>
-  <li>Results come from a pilot on Dhaka street imagery; they do not generalise to other
-      cities or scene types without further evaluation.</li>
-  <li>Count ranges and agreement scores are measured between models, not against
-      human ground truth.</li>
+  <li>Detected vehicle types and plate readings may be missed or mislabelled.</li>
+  <li>Count range and agreement describe differences between models, not ground truth.</li>
 </ul>
+<p><a href="#limitations">Read the limits</a></p>
 
 <footer>
-Generated by TrafficLens. This report does not contain image bytes or personal data.
-Report timestamp: {esc(timestamp_utc)}.
+This report contains no image bytes or plate text. Generated at {esc(timestamp_utc)}.
 </footer>
 </body>
 </html>"""
@@ -524,8 +486,10 @@ def _render_html_report(
     result: CountResult,
     settings_hash: str,
     rickshaw_mode: bool,
-    finetuned_status: str,
     timestamp_utc: str,
+    *,
+    results: list[CountResult] | None = None,
+    settings_hashes: dict[str, str] | None = None,
 ) -> None:
     """Render the HTML report download button in the Image tab."""
     image_hash = hashlib.sha256(image_bytes).hexdigest()
@@ -536,8 +500,9 @@ def _render_html_report(
         result=result,
         reliability=None,
         rickshaw_mode=rickshaw_mode,
-        finetuned_status=finetuned_status,
         timestamp_utc=timestamp_utc,
+        results=results,
+        settings_hashes=settings_hashes,
     )
     stem = Path(input_filename).stem
     st.download_button(
@@ -685,16 +650,19 @@ def render(
         get_comparison_detectors: Callable returning standard-mode model detectors.
     """
     if uploaded_file is None:
-        st.markdown("### Start with an image")
-        empty = st.container(border=True)
-        with empty:
-            st.info("Upload a JPG, JPEG, PNG, or WEBP image in the sidebar to begin counting.")
-            st.caption("Choose vehicle classes and a confidence threshold, then TrafficLens will create an annotated result.")
+        components.empty_state(ui_copy.IMAGE_EMPTY)
         return
 
     if not selected_classes:
         st.warning("Select at least one vehicle class to count.")
         return
+
+    with st.expander(ui_copy.IMAGE_OPTIONS_LABEL):
+        density_enabled = st.toggle(
+            ui_copy.IMAGE_DENSITY_VIEW,
+            key="image_density_view",
+            help=ui_copy.IMAGE_DENSITY_NOTE,
+        )
 
     try:
         data = uploaded_file.getvalue()
@@ -755,7 +723,8 @@ def render(
                 st.image(_to_rgb(annotate.annotate(image_bgr, result.detections)), width="stretch")
 
         _render_metrics(result)
-        _render_density_heatmap(image_bgr, result)
+        if density_enabled:
+            _render_density_heatmap(image_bgr, result)
         _record_image_history(
             uploaded_file.name,
             data,
@@ -800,17 +769,14 @@ def render(
         else "unavailable"
     )
     _ts = datetime.now(_tz.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    _render_html_report(
-        input_filename=uploaded_file.name,
-        image_bytes=data,
-        result=result,
-        settings_hash=_settings_hash,
-        rickshaw_mode=False,
-        finetuned_status="Not used for this run.",
-        timestamp_utc=_ts,
-    )
+    run_settings_hashes = {"Default settings": _settings_hash}
 
     if get_finetuned_detector is None:
+        _render_html_report(
+            uploaded_file.name, data, result, _settings_hash, False,
+            _ts, results=[result],
+            settings_hashes=run_settings_hashes,
+        )
         with panel_col:
             plate_readings = _render_static_traffic_panel(
                 image_bgr,
@@ -832,6 +798,11 @@ def render(
         value=False,
         help="Runs a separate one-class rickshaw detector; it does not change pretrained counts or reliability signals.",
     ):
+        _render_html_report(
+            uploaded_file.name, data, result, _settings_hash, False,
+            _ts, results=[result],
+            settings_hashes=run_settings_hashes,
+        )
         with panel_col:
             plate_readings = _render_static_traffic_panel(
                 image_bgr,
@@ -894,6 +865,11 @@ def render(
             "may be missing or corrupt. The pretrained counts above remain available; "
             "check the model file or turn the optional mode off."
         )
+        _render_html_report(
+            uploaded_file.name, data, result, _settings_hash, False,
+            _ts, results=[result],
+            settings_hashes=run_settings_hashes,
+        )
         with panel_col:
             plate_readings = _render_static_traffic_panel(
                 image_bgr,
@@ -911,22 +887,20 @@ def render(
             )
         return
 
+    fine_settings_hash = hashlib.sha256(
+        config.FINETUNED_SETTINGS_JSON.read_bytes()
+    ).hexdigest()
+    run_settings_hashes["Fine-tuned settings"] = fine_settings_hash
+    _render_html_report(
+        uploaded_file.name, data, result, _settings_hash, True,
+        _ts, results=[result, fine_result],
+        settings_hashes=run_settings_hashes,
+    )
+
     evaluation_n = summary.get("evaluation_first_pass_n")
     contamination = summary.get("contamination", {})
     contaminated_n = contamination.get("overlap_count")
     test_n = contamination.get("test_image_count")
-    if evaluation_n is None or contaminated_n is None or test_n is None:
-        status = "pilot evaluation sample unavailable; contamination status unavailable"
-    else:
-        status = (
-            f"evaluated as a pilot on {evaluation_n} images; contamination found "
-            f"({contaminated_n} of {test_n} test images overlap training data and are "
-            "excluded from fine-tuned evaluation)"
-        )
-    st.info(
-        "Fine tuned on user-supplied archive.zip; not pretrained only; "
-        f"{status}."
-    )
     with content_col:
         st.metric("Rickshaw count (fine tuned)", fine_result.counts_by_class["rickshaw"])
         st.image(

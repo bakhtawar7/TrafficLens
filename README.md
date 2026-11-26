@@ -55,7 +55,7 @@ real-world accuracy evaluation or has complete production validation.
 | Video: live line preview, direction naming, presets, time range, frame stride | Built |
 | Video: view check on 3 sample frames | Built |
 | Video: per-class crossing counts, track count, ID fragment count | Built |
-| Video: H.264 re-encode via ffmpeg when available, mp4v fallback | Built |
+| Video: browser playback with H.264 and bounded in-app replay fallback | Built |
 | Video: result cache by content hash and settings | Built |
 | Video: partial result on stop | Built |
 | Video: responsive live video and right-side traffic panel | Built |
@@ -107,8 +107,9 @@ result, the counts, and the export downloads. The off-by-default **Rickshaw awar
 (fine tuned)** toggle runs the separate one-class pilot; it uses a distinct rickshaw box
 colour and exports its model name and weights hash. It cannot detect the other vehicle
 classes and does not change pretrained counts, ranges, agreement scores, or flags.
-The dashboard uses a shared navy-and-amber visual theme; the Video tab presents its live
-video beside the traffic panel. The design references and annotated screen layouts are in
+The dashboard uses a shared navy-and-amber visual theme; the Video tab presents one
+fixed-ratio stage beside its traffic panel, with a temporary replay fallback when needed.
+The design references and annotated screen layouts are in
 [`docs/design/`](docs/design/) and [`docs/wireframe.md`](docs/wireframe.md).
 The History tab stores run metadata, filenames, hashes, counts, and comparison signals;
 it never stores image bytes. By default, history is stored in the ignored local
@@ -116,9 +117,29 @@ it never stores image bytes. By default, history is stored in the ignored local
 PostgreSQL instead. See `docs/database_schema.md` for the schema. History is not ground
 truth.
 
+### Density view and run summary
+
+The Image and Video tabs offer **Density view** under **Options**. On images it overlays
+detected-box concentration; on video it aggregates tracked boxes across processed frames.
+It is a bounded, descriptive visualization, not a measurement. Video density is kept only
+for the current session and is not added to history.
+
+The Image tab's **Download run summary (HTML)** provides the current run's filename,
+content hash, settings hashes, available per-model class counts, rickshaw-mode state,
+timestamp, and experimental comparison fields. Comparison values are shown only when
+available for that run. The report contains no evaluation figures, plate text, or image
+bytes.
+
+### User-facing copy rule
+
+Keep project status out of task screens. `app/ui/copy.py` is the central review point for
+screen text. Evaluation details remain only on the Evaluation tab; limitations and credits
+belong in the About dialog or in project documentation. New UI copy should describe an
+action, result, helper, or error rather than implementation status.
+
 ## Optional local plate reading
 
-The Image tab's **Read number plates** sidebar toggle is off by default. In the Video
+The Image tab's **Read number plates** toggle is off by default. In the Video
 tab, plate reading defaults on when both local plate models are available and can be
 turned off in **Options**. Video panel text is full on screen until **Mask plates** is
 enabled. Plate inference runs only on an image or video the user uploads or selects.
@@ -141,6 +162,17 @@ models are `yolo-v9-t-384-license-plate-end2end` from
 [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr), called through
 [FastALPR](https://github.com/ankandrew/fast-alpr). The plate-format list starts empty
 in `configs/plate_formats.json`.
+
+### Video encoding credits
+
+[`imageio-ffmpeg`](https://github.com/imageio/imageio-ffmpeg) 0.6.0 is included as a
+fallback source for its bundled FFmpeg executable. The Python wrapper is licensed under
+BSD-2-Clause; the bundled Windows executable inspected for this release identifies
+itself as FFmpeg 7.1
+(`essentials_build-www.gyan.dev`) and reports GNU GPL version 3 or later through
+`ffmpeg -L`. Preserve the wrapper's BSD notice and comply with the executable's GPL
+terms when redistributing a build that includes it. FFmpeg and its contributors are
+credited at [ffmpeg.org](https://ffmpeg.org/).
 
 The Image tab defaults to masked display. The Video panel defaults to full display when
 plate reading is available; **Mask plates** immediately masks on-screen text and crops.
@@ -295,7 +327,7 @@ The pieces are:
   so each number is reproducible.
 
 On the dashboard, the Reliability tab shows enabled-model counts, their count range, and
-within-family agreement for the uploaded image, with a sidebar toggle to switch the models
+within-family agreement for the uploaded image, with a tab control to switch the models
 between full-frame and sliced inference. Cross-family agreement is shown as
 "not available (single family)" and exported as null, not zero. Every figure is labelled as
 measured from the models, with no verdict about trust. The Evaluation tab shows the scored table, error by condition as a chart,
@@ -337,9 +369,10 @@ statistic and only cached detections can be scored.
 * Video tracking may assign duplicate or switched IDs. Occlusion can interrupt or merge
   tracks, so virtual-line inbound/outbound counts are not guaranteed to match unique vehicles.
   Video results are outside the evaluation and carry no accuracy claim.
-* The Video tab uses a live left-video/right-panel layout. Streamlit updates are throttled;
-  use **Render presentation video** for a composite at the source frame rate. A mask change
-  requires rendering again before the composite can be previewed or downloaded.
+* The Video tab uses a fitted 16:9, 4:3, or 21:9 stage beside the Traffic panel, with the
+  panel below the stage on narrow screens. **Render presentation video** uses the source
+  frame rate. A mask change requires rendering again before that render can be previewed
+  or downloaded.
 * Plate reading needs frontal or rear views at sufficient resolution and fails on distant,
   top-down, blurred, or night footage. Default models were built for other regions' plates
   and may misread local formats and scripts. A displayed plate may be wrong, is not
@@ -361,7 +394,7 @@ statistic and only cached detections can be scored.
   timing, threshold sweep, detector comparison, and sliced inference, all behind one
   `Detector` protocol and covered by the test suite; plus the Reliability tab showing per
   model counts, the count range, and the two H2 agreement measures (count disagreement and
-  class-aware box agreement) with a sidebar sliced toggle.
+  class-aware box agreement) with a Reliability-tab sliced toggle.
   The two YOLO sizes expose model-capacity sensitivity, not architectural independence.
   See [`docs/model_exclusion.md`](docs/model_exclusion.md).
 * **Week 3 (delivered):** video counting with a virtual line and ByteTrack is built. The Video
@@ -370,9 +403,10 @@ statistic and only cached detections can be scored.
   still require a PROVENANCE.csv row. The tab provides a responsive live video/right-panel
   view, line presets and direction naming, a time range and frame stride, a three-frame view
   check, Stop for partial results, an optional source/licence note, per-class crossing counts,
-  track and fragment counts, and a presentation-video render at source frame rate. H.264 is
-  used via ffmpeg when available, with mp4v fallback. A crossing CSV includes time, class,
-  and source-note metadata; results are cached by content hash and settings.
+  track and fragment counts, and a presentation-video render at source frame rate. The
+  app prefers H.264 output and uses a bounded temporary JPEG replay when the browser cannot
+  play the encoded result; the alternate MP4 is download-only. A crossing CSV includes time,
+  class, and source-note metadata; results are cached by content hash and settings.
   History stores video filename, content hash, settings and counts, and the optional note only;
   video bytes are not stored. Uploaded files are processed on this computer and are not kept
   after processing. Video results are a demonstration and are never part of the evaluation.

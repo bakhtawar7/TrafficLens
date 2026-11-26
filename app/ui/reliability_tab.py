@@ -21,6 +21,7 @@ from core import config, counting, detector, features, history, reliability, rel
 from core.reliability import ReliabilityReport
 
 from . import components
+from . import copy as ui_copy
 
 PREDICTOR_REPORT_PATH = config.RESULTS_DIR / "predictor_report.json"
 WEEK3_SUMMARY_PATH = config.RESULTS_DIR / "week3_summary.md"
@@ -104,7 +105,6 @@ def _render_needs_review(feature_row: dict) -> dict:
         PREDICTOR_REPORT_PATH, WEEK3_SUMMARY_PATH
     )
     if configuration is None:
-        components.banner(reliability_prediction.UNVALIDATED_MESSAGE)
         components.status_card("Needs review flag", "Not available")
         return {
             "flag_status": "not validated",
@@ -113,7 +113,6 @@ def _render_needs_review(feature_row: dict) -> dict:
         }
     prediction = reliability_prediction.score_features(feature_row, configuration)
     if prediction is None:
-        components.banner(reliability_prediction.UNVALIDATED_MESSAGE)
         components.status_card("Needs review flag", "Not available")
         return {
             "flag_status": "not validated",
@@ -124,39 +123,11 @@ def _render_needs_review(feature_row: dict) -> dict:
     st.markdown("**Needs review**")
     st.metric("Predicted counting error", f"{prediction['predicted_error']:.2f} vehicles")
     st.metric("Needs review flag", "Yes" if prediction["flagged"] else "No")
-    if configuration["verdict"] == "supported":
-        st.caption(
-            "Source: learned ridge predictor, using the pre-registered highest-predicted-error "
-            "quarter rule."
-        )
-    else:
-        st.caption(
-            f"Source: simple `{configuration['source']}` baseline named in the stored results; "
-            "the highest-predicted-error quarter rule is applied."
-        )
-
-    precision = configuration.get("precision")
-    recall = configuration.get("recall")
-    precision_value = "not available" if precision is None else f"{float(precision):.3f}"
-    recall_value = "not available" if recall is None else f"{float(recall):.3f}"
-    intervals = configuration["intervals"]
-    status = (
-        f"H1: {configuration['verdict']} | Audited images: {configuration['audited_images']} | "
-        f"Exploratory: {'yes' if configuration['exploratory'] else 'no'} | "
-        f"Precision: {precision_value} (95% scene interval "
-        f"{reliability_prediction.format_interval(intervals, 'precision')}) | "
-        f"Recall: {recall_value} (95% scene interval "
-        f"{reliability_prediction.format_interval(intervals, 'recall')})"
+    st.markdown(
+        f'<span class="tl-status-chip" title="{ui_copy.EXPERIMENTAL_TOOLTIP}">'
+        f'{ui_copy.EXPERIMENTAL_LABEL}</span>',
+        unsafe_allow_html=True,
     )
-    st.caption(status)
-    st.caption(
-        f"estimated from {configuration['audited_images']} audited images on Dhaka street "
-        "imagery; it may not transfer to other scenes."
-    )
-    st.caption("Estimated signal only; review the image yourself.")
-    st.markdown("Top contributing features")
-    for item in prediction["top_features"]:
-        st.write(f"- {item['feature']}: {item['contribution']:+.3f}")
     return {
         "flag_status": "flagged" if prediction["flagged"] else "not flagged",
         "flag_source": str(configuration["source"]),
@@ -256,6 +227,11 @@ def _render_counts(rows: list[dict], selected_classes: list[str]) -> None:
 
     totals = [row["Total"] for row in rows]
     low, high = min(totals), max(totals)
+    st.markdown(
+        f'<span class="tl-status-chip" title="{ui_copy.EXPERIMENTAL_TOOLTIP}">'
+        f'{ui_copy.EXPERIMENTAL_LABEL}</span>',
+        unsafe_allow_html=True,
+    )
     columns = st.columns(3)
     with columns[0]:
         components.stat_card("Lowest model total", low)
@@ -335,12 +311,6 @@ def render(uploaded_file, selected_classes, confidence_threshold, sliced, get_de
         get_detectors: Callable returning the cached list of registry detectors.
     """
     st.markdown("### Model reliability")
-    components.banner(
-        "This tab compares the detectors with each other on your image. Every number "
-        "here is **measured from the models**: it shows how far they differ, and says "
-        "nothing about whether any of them is right.",
-        "warning",
-    )
 
     if uploaded_file is None:
         if reliability_prediction.load_flag_configuration(
